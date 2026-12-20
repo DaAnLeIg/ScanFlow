@@ -1,0 +1,16 @@
+_site/
+node_modules/
+.env
+.env.*
+!.env.example
+*.jks
+*.keystore
+*.p12
+*.pem
+local.properties
+*.apk
+*.aab
+.gradle/
+**/build/
+*.traineddata
+.DS_Store

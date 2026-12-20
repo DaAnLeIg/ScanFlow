@@ -13,7 +13,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -27,6 +27,8 @@ jobs:
           cp index.html style.css app.js export.js manifest.webmanifest service-worker.js PRIVACY.md _site/
           cp -r icons _site/
           touch _site/.nojekyll
+      - name: Stage same-origin OCR engine and models
+        run: bash stage-ocr.sh _site/ocr
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site

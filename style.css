@@ -30,3 +30,7 @@
  .metrics{margin-top:10px}.metrics>div{padding:6px 10px}.metrics strong{font-size:19px}.library .toolbar{flex-wrap:wrap;padding:10px}.toolbar #cameraBtn,.toolbar #importBtn{min-width:0}.toolbar #quickProcess{min-height:42px}.dropzone{min-height:220px}.empty-content{padding:18px 12px}.empty-content p{font-size:13px}.stackart{transform:scale(.8);margin-top:-12px;margin-bottom:-10px}.photo-grid{grid-template-columns:repeat(auto-fill,minmax(98px,1fr));max-height:42dvh}
  #cameraDialog{width:100vw;height:100dvh;max-height:100dvh;margin:0;border-radius:0;display:none}#cameraDialog[open]{display:flex;flex-direction:column}#cameraDialog .camera-stage{flex:1;min-height:0}.camera-feed video{max-height:calc(100dvh - 220px)}#cameraDialog .camera-controls{padding:18px 14px}#cameraDialog .camera-note{padding-bottom:calc(12px + env(safe-area-inset-bottom,0px))}
 }
+/* ScanFlow 3.5: explicit safe crop choice and app refresh. */
+#fullFrameBtn[aria-pressed="true"]{background:#e0f4eb;border-color:#159a72;color:#075c44;font-weight:650}
+#updateBtn{margin-left:auto;white-space:nowrap}#helpBtn{margin-left:5px}
+@media(max-width:770px){#updateBtn{margin-left:auto;min-width:40px}#updateBtn span{display:none}#helpBtn{margin-left:5px}.header .brand{min-width:0}.photo-actions{gap:6px}.photo-actions button{min-height:42px}}

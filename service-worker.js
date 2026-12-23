@@ -1,10 +1,11 @@
 // App-shell cache only: do not cache camera images, user documents, OAuth or remote OCR.
 const PREFIX = 'scanflow-shell-';
-const CACHE = PREFIX + '3.4-pwa1';
-const FILES = ['./index.html','./style.css','./app.js','./geometry.js','./geometry-worker.js','./export.js','./manifest.webmanifest','./icons/icon-192.png','./icons/icon-512.png'];
+const CACHE = PREFIX + '3.5-pwa1';
+const FILES = ['./index.html','./style.css?v=3.5','./app.js?v=3.5','./geometry.js?v=3.5','./geometry-worker.js?v=3.5','./export.js?v=3.5','./manifest.webmanifest','./icons/icon-192.png','./icons/icon-512.png'];
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(FILES)));
 });
+self.addEventListener('message',event=>{if(event.data?.type==='SKIP_WAITING')self.skipWaiting()});
 self.addEventListener('activate', event => {
   event.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k.startsWith(PREFIX) && k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim()));
 });

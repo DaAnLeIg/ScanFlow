@@ -1,4 +1,4 @@
-/* ScanFlow 3.4 — independent, local pixel geometry and document normalization.
+/* ScanFlow 3.5 — independent, local pixel geometry and document normalization.
    No OCR, generative reconstruction or network access. Pure raster functions
    work both in a Worker and in the Node regression tests. */
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;else root.ScanGeometry=api})(typeof self!=='undefined'?self:globalThis,function(){
@@ -43,7 +43,7 @@ function homography(q){let [[x0,y0],[x1,y1],[x2,y2],[x3,y3]]=q,dx1=x1-x2,dx2=x3-
  if(Math.abs(det)<1e-10)return null;let g=(dx3*dy2-dx2*dy3)/det,h=(dx1*dy3-dx3*dy1)/det,a=x1-x0+g*x1,b=x3-x0+h*x3,d=y1-y0+g*y1,e=y3-y0+h*y3;if([1,1+g,1+h,1+g+h].some(z=>z<.14))return null;
  return(u,v)=>{let z=1+g*u+h*v;return[(a*u+b*v+x0)/z,(d*u+e*v+y0)/z]}
 }
-function mapFor(model){const base=homography(model.quad);if(!base)return null;const sides=model.sides;if(!sides||!model.curved)return base;
+function mapFor(model){if(model.rotated){const inner=mapFor(model.rotated.model),t=model.rotated.transform;if(!inner)return null;return(u,v)=>{const turn=model.rotated.turn||0,[x,y]=turn===1?inner(1-v,u):turn===2?inner(1-u,1-v):turn===3?inner(v,1-u):inner(u,v);return [t.a*x+t.b*y+t.c,t.d*x+t.e*y+t.f]}}const base=homography(model.quad);if(!base)return null;const sides=model.sides;if(!sides||!model.curved)return base;
  // Projective mapping plus the deviations of the four measured curves from
  // their projective chords. Blends those deviations through the page.
  const dev=(side,t)=>{const v=side<2,q=side===0?base(0,t):side===1?base(1,t):side===2?base(t,0):base(t,1);return v?val(sides[side],q[1])-q[0]:val(sides[side],q[0])-q[1]};
@@ -70,7 +70,7 @@ function fitModel(p,w,h,g,polarity,box){
  if(q.some(x=>!x))return null; // Reject clipped pages. Never guess boundaries outside the photo.
  if(q.some(p=>p.some(x=>x<.003||x>.997)))return null;
  let area=quadArea(q);if(area<.19||area>.985)return null;
- let model={quad:q,sides,curved:sides.some(x=>x.curved),area};let edge=scoreEdges(g,w,h,model,polarity);if(!edge)return null;model.contrast=edge.contrast;model.score=edge.weakest*.6+edge.contrast*.4+area*12-sides.reduce((n,x)=>n+x.error*80,0);return model
+ let model={quad:q,sides,curved:sides.some(x=>x.curved),area};let edge=scoreEdges(g,w,h,model,polarity);if(!edge)return null;model.polarity=polarity;model.contrast=edge.contrast;model.score=edge.weakest*.6+edge.contrast*.4+area*12-sides.reduce((n,x)=>n+x.error*80,0);return model
 }
 function componentModels(g,w,h,threshold,polarity){
  let mask=new Uint8Array(w*h);for(let i=0;i<mask.length;i++)mask[i]=polarity>0?g[i]>threshold:g[i]<=threshold;
@@ -120,7 +120,65 @@ function detect(g,w,h,fast=false){
  if(candidates.some(m=>m!==best&&m.score>best.score*.93&&m.quad.reduce((n,q,i)=>n+distance(q,best.quad[i]),0)/4>.075))return null;
  return best
 }
-function detectRGBA(data,w,h,fast=false){const p=grayscale(data,w,h,fast?300:480);return detect(p.g,p.w,p.h,fast)}
+// Bilinear edge sampling avoids detector-grid rounding and staircase artifacts.
+function sampleLinear(g,w,h,x,y){x=clamp(x,0,w-1);y=clamp(y,0,h-1);let i=Math.floor(x),j=Math.floor(y),a=x-i,b=y-j,k=Math.min(i+1,w-1),l=Math.min(j+1,h-1);return (g[j*w+i]*(1-a)+g[j*w+k]*a)*(1-b)+(g[l*w+i]*(1-a)+g[l*w+k]*a)*b}
+function outline(model,steps=24){const map=mapFor(model);if(!map)return null;let path=[];for(let i=0;i<=steps;i++)path.push(map(i/steps,0));for(let i=1;i<=steps;i++)path.push(map(1,i/steps));for(let i=1;i<=steps;i++)path.push(map(1-i/steps,1));for(let i=1;i<steps;i++)path.push(map(0,1-i/steps));return path}
+function refine(g,w,h,model){
+ if(!model||!model.polarity||model.rotated)return model;
+ const map=mapFor(model);if(!map)return model;const radius=Math.max(3,Math.min(13,Math.min(w,h)*.018)),points=[[],[],[],[]],moves=[];
+ for(let side=0;side<4;side++){let offsets=[];
+  for(let k=1;k<=43;k++){
+   let t=.025+k*.95/44,u=side===0?0:side===1?1:t,v=side===2?0:side===3?1:t,[px,py]=map(u,v),[qx,qy]=map(side===0?.025:side===1?.975:u,side===2?.025:side===3?.975:v);
+   let x=px*(w-1),y=py*(h-1),dx=(qx-px)*(w-1),dy=(qy-py)*(h-1),len=Math.hypot(dx,dy);if(len<1)continue;dx/=len;dy/=len;
+   let best=null,candidates=[];
+   for(let d=-radius;d<=radius;d+=.5){if(x+dx*d<2||x+dx*d>w-3||y+dy*d<2||y+dy*d>h-3)continue;
+    let a=0,b=0;for(let f of [1,2.5,4]){a+=sampleLinear(g,w,h,x+dx*(d+f),y+dy*(d+f));b+=sampleLinear(g,w,h,x+dx*(d-f),y+dy*(d-f))}
+    let diff=model.polarity*(a-b)/3,cost=diff-Math.abs(d)*1.2;if(diff>=7)candidates.push({d,diff,cost})
+   }
+   candidates.sort((a,b)=>b.cost-a.cost);best=candidates[0];if(!best||best.diff<Math.max(7,model.contrast*.16))continue;
+   // A second strong transition far away means printed rule / shadow ambiguity.
+   if(candidates.some(c=>Math.abs(c.d-best.d)>4&&c.cost>best.cost*.91))continue;
+   // Keep an approximately one-pixel safety rim outside the detected edge.
+   let d=best.d-.65,xx=x+dx*d,yy=y+dy*d;offsets.push(d);points[side].push(side<2?[yy,xx]:[xx,yy])
+  }
+  if(offsets.length<25)return model;
+  moves.push(median(offsets.map(Math.abs)));
+  points[side].sort((a,b)=>a[0]-b[0])
+ }
+ if(Math.max(...moves)>radius*.76)return model;
+ const box=[Math.min(...model.quad.map(p=>p[0]))*(w-1),Math.min(...model.quad.map(p=>p[1]))*(h-1),Math.max(...model.quad.map(p=>p[0]))*(w-1),Math.max(...model.quad.map(p=>p[1]))*(h-1)];
+ const next=fitModel(points,w,h,g,model.polarity,box);
+ if(!next||Math.abs(next.area-model.area)>model.area*.12||next.quad.some((q,i)=>distance(q,model.quad[i])>.04)||next.contrast<model.contrast*.50)return model;
+ next.refined=true;return next
+}
+// Rotated working frame for documents turned diagonally in the viewfinder.
+// Source-edge validation after mapping back prevents artificial padding from
+// being mistaken for a complete sheet. Only runs when normal detection fails.
+function rotatedDetection(g,w,h,angle){
+ const c=Math.cos(angle),s=Math.sin(angle),rw=Math.ceil(Math.abs(w*c)+Math.abs(h*s)),rh=Math.ceil(Math.abs(w*s)+Math.abs(h*c)),cx=(w-1)/2,cy=(h-1)/2,rx=(rw-1)/2,ry=(rh-1)/2,out=new Uint8Array(rw*rh);
+ for(let y=0;y<rh;y++)for(let x=0;x<rw;x++){let a=x-rx,b=y-ry;out[y*rw+x]=sampleLinear(g,w,h,c*a+s*b+cx,-s*a+c*b+cy)}
+ const m=detect(out,rw,rh,true);if(!m)return null;
+ const t={a:c*(rw-1)/(w-1),b:s*(rh-1)/(w-1),c:(cx-c*rx-s*ry)/(w-1),d:-s*(rw-1)/(h-1),e:c*(rh-1)/(h-1),f:(cy+s*rx-c*ry)/(h-1)};
+ const q=m.quad.map(([x,y])=>[t.a*x+t.b*y+t.c,t.d*x+t.e*y+t.f]),area=quadArea(q);
+ if(area<.19||area>.985||q.some(p=>p.some(v=>v<.008||v>.992)))return null;
+ let turn=0,bestOrientation=-Infinity;for(let i=0;i<4;i++){let a=q[i],b=q[(i+1)%4],z=q[(i+2)%4],d=q[(i+3)%4],dx=b[0]-a[0],dy=b[1]-a[1];if(dx<=0)continue;let score=dx/Math.max(1e-6,Math.hypot(dx,dy))+((z[1]+d[1])-(a[1]+b[1]))*.12;if(score>bestOrientation){bestOrientation=score;turn=i}}
+ let model={quad:q.slice(turn).concat(q.slice(0,turn)),curved:m.curved,area,polarity:m.polarity,rotated:{model:m,transform:t,turn},contrast:m.contrast,score:m.score};
+ const path=outline(model);if(!path||path.some(p=>p.some(v=>v<.004||v>.996)))return null;
+ const edge=scoreEdges(g,w,h,model,m.polarity);if(!edge||edge.weakest<8)return null;
+ model.contrast=edge.contrast;model.score=edge.weakest*.6+edge.contrast*.4+area*12;return model
+}
+function detectRGBA(data,w,h,fast=false){
+ const p=grayscale(data,w,h,fast?300:480);let model=detect(p.g,p.w,p.h,fast);
+ if(!model&&!fast){
+  // A low-detail frame cannot have a reliable visible document contour.
+  let lo=255,hi=0;for(let v of p.g){lo=Math.min(lo,v);hi=Math.max(hi,v)}
+  if(hi-lo>=25){let candidates=[];for(let angle of [-Math.PI/5,Math.PI/5]){let m=rotatedDetection(p.g,p.w,p.h,angle);if(m)candidates.push(m)}candidates.sort((a,b)=>b.score-a.score);
+   if(candidates.length&&!(candidates.length>1&&candidates[1].score>candidates[0].score*.92&&Math.abs(candidates[0].area-candidates[1].area)>.07))model=candidates[0]
+  }
+ }
+ if(model&&!fast&&!model.rotated){const hi=grayscale(data,w,h,1050);model=refine(hi.g,hi.w,hi.h,model)}
+ return model
+}
 function sizeFor(model,w,h){const q=model.quad.map(([x,y])=>[x*w,y*h]);if(!model.curved)return [Math.max(1,Math.round((distance(q[0],q[1])+distance(q[3],q[2]))/2)),Math.max(1,Math.round((distance(q[0],q[3])+distance(q[1],q[2]))/2))];const map=mapFor(model);function length(horizontal,at){let prev=null,n=0;for(let i=0;i<=40;i++){let [x,y]=horizontal?map(i/40,at):map(at,i/40),point=[x*w,y*h];if(prev)n+=distance(prev,point);prev=point}return n}return [Math.round((length(true,0)+2*length(true,.5)+length(true,1))/4),Math.round((length(false,0)+2*length(false,.5)+length(false,1))/4)]}
 function resample(src,w,h,ow,oh,map){
  let dst=new Uint8ClampedArray(ow*oh*4);
@@ -163,28 +221,45 @@ function warpOffset(m,u,v){let t=clamp((u-.12)/.76*8,0,8),i=Math.floor(t),f=t-i,
 function improve(data,w,h,kind='smart'){
  if(kind==='original')return data;
  if(kind==='smart'){
- const n=8,levels=new Float32Array(n*n);
- for(let ty=0;ty<n;ty++)for(let tx=0;tx<n;tx++){let hist=new Uint32Array(256),cnt=0;for(let y=Math.floor(ty*h/n);y<Math.floor((ty+1)*h/n);y+=4)for(let x=Math.floor(tx*w/n);x<Math.floor((tx+1)*w/n);x+=4){let i=(y*w+x)*4,v=Math.round(.299*data[i]+.587*data[i+1]+.114*data[i+2]);hist[v]++;cnt++}let p=255,sum=0;while(p>0&&(sum+=hist[p])<cnt*.18)p--;levels[ty*n+tx]=p}
- for(let y=0;y<h;y++){let gy=clamp((y+.5)*n/h-.5,0,n-1),iy=Math.floor(gy),fy=gy-iy;for(let x=0;x<w;x++){let gx=clamp((x+.5)*n/w-.5,0,n-1),ix=Math.floor(gx),fx=gx-ix,at=(a,b)=>levels[Math.min(n-1,b)*n+Math.min(n-1,a)],white=(at(ix,iy)*(1-fx)+at(ix+1,iy)*fx)*(1-fy)+(at(ix,iy+1)*(1-fx)+at(ix+1,iy+1)*fx)*fy,i=(y*w+x)*4,r=data[i],g=data[i+1],b=data[i+2],lum=.299*r+.587*g+.114*b,sat=Math.max(r,g,b)-Math.min(r,g,b);
- let gain=white>=105?clamp(246/white,1,1.58):1,protect=clamp(1-sat/125,.18,1)*clamp((lum-20)/90,0,1),v=clamp((lum-12)*gain+12,0,255),delta=clamp(v-lum,-8,64)*protect;
- // Increase mid-tone contrast moderately, keep chroma and tiny image details.
- delta+=clamp((lum-138)*.09,-10,10)*(1-sat/340);
- for(let z=0;z<3;z++)data[i+z]=clamp(data[i+z]+delta,0,255)
- }}
- // Mild luminance unsharp mask, using separate byte plane, not a second RGBA copy.
+ // Estimate a neutral paper background on a finer adaptive grid. Restrict
+ // brightening in saturated / heavily textured tiles so photos are not treated
+ // as white paper. Dark ink and colored marks are retained without binarizing.
+ const nx=clamp(Math.round(w/90),8,24),ny=clamp(Math.round(h/90),8,24),white=new Float32Array(nx*ny),strength=new Float32Array(nx*ny);
+ for(let ty=0;ty<ny;ty++)for(let tx=0;tx<nx;tx++){
+  let hist=new Uint32Array(256),cnt=0,neutral=0;let step=Math.max(1,Math.floor(Math.min(w/nx,h/ny)/24));
+  for(let y=Math.floor(ty*h/ny);y<Math.floor((ty+1)*h/ny);y+=step)for(let x=Math.floor(tx*w/nx);x<Math.floor((tx+1)*w/nx);x+=step){let i=(y*w+x)*4,r=data[i],g=data[i+1],b=data[i+2],l=Math.round(.299*r+.587*g+.114*b);cnt++;if(Math.max(r,g,b)-Math.min(r,g,b)<=46){hist[l]++;neutral++}}
+  const q=f=>{let a=0;for(let i=255;i>=0;i--){a+=hist[i];if(a>=neutral*f)return i}return 0},p=q(.16),m=q(.50),i=ty*nx+tx;
+  white[i]=p;let coverage=neutral/Math.max(1,cnt),uniformity=clamp(1-(p-m-18)/80,.15,1);
+  strength[i]=p>=100&&neutral>=8?clamp((coverage-.34)/.46,0,1)*uniformity:0;
+ }
+ const at=(arr,a,b)=>arr[Math.min(ny-1,b)*nx+Math.min(nx-1,a)];
+ for(let y=0;y<h;y++){let gy=clamp((y+.5)*ny/h-.5,0,ny-1),iy=Math.floor(gy),fy=gy-iy;
+  for(let x=0;x<w;x++){let gx=clamp((x+.5)*nx/w-.5,0,nx-1),ix=Math.floor(gx),fx=gx-ix;
+   let a=(1-fx)*(1-fy)*at(strength,ix,iy),b0=fx*(1-fy)*at(strength,ix+1,iy),c=(1-fx)*fy*at(strength,ix,iy+1),d=fx*fy*at(strength,ix+1,iy+1),coverage=a+b0+c+d;
+   let i=(y*w+x)*4,r=data[i],g=data[i+1],b=data[i+2],l=.299*r+.587*g+.114*b,high=Math.max(r,g,b),low=Math.min(r,g,b),sat=high-low,background=coverage>.015?(a*at(white,ix,iy)+b0*at(white,ix+1,iy)+c*at(white,ix,iy+1)+d*at(white,ix+1,iy+1))/coverage:247;
+   // Local paper values are estimated from the high percentile, never from
+   // individual text strokes; preserve contrast of faint pencil and ink.
+   let relative=clamp(l/Math.max(100,background),0,1),colorProtect=clamp(1-sat/95,.10,1),inkProtect=clamp((l-18)/70,0,1);
+   let delta=clamp(247-background,0,120)*Math.pow(relative,1.55)*coverage*colorProtect*inkProtect;
+   delta-=Math.min(9,Math.max(0,(.68-relative)*18))*coverage*colorProtect*clamp(l/32,0,1);
+   // Luminance changes only: do not clip a color channel and change its hue.
+   delta=clamp(delta,-low,255-high);if(Math.abs(delta)>.4)for(let z=0;z<3;z++)data[i+z]=data[i+z]+delta
+  }
+ }
+ // Noise-gated, bounded luminance sharpening. Avoid clipping colors.
  let l=new Uint8Array(w*h);for(let i=0;i<l.length;i++)l[i]=.299*data[i*4]+.587*data[i*4+1]+.114*data[i*4+2];
- for(let y=1;y<h-1;y++)for(let x=1;x<w-1;x++){let i=y*w+x,a=l[i],avg=(l[i-1]+l[i+1]+l[i-w]+l[i+w]+a*4)/8,d=clamp((a-avg)*.45,-20,20);if(Math.abs(a-avg)>3)for(let z=0;z<3;z++)data[i*4+z]=clamp(data[i*4+z]+d,0,255)}
+ for(let y=1;y<h-1;y++)for(let x=1;x<w-1;x++){let i=y*w+x,a=l[i],avg=(l[i-1]+l[i+1]+l[i-w]+l[i+w]+a*4)/8,diff=a-avg;if(Math.abs(diff)<4)continue;let o=i*4,r=data[o],g=data[o+1],b=data[o+2],d=clamp(diff*.46,-15,15);d=clamp(d,-Math.min(r,g,b),255-Math.max(r,g,b));for(let z=0;z<3;z++)data[o+z]=data[o+z]+d}
  }else for(let i=0;i<data.length;i+=4){let g=.299*data[i]+.587*data[i+1]+.114*data[i+2],v=kind==='gray'?g:kind==='bw'?(g>155?255:0):clamp((g-128)*1.55+153,0,255);data[i]=data[i+1]=data[i+2]=v}
  return data
 }
 function a4Layout(w,h,max=2600){let long=Math.round(max),short=Math.round(long*210/297),ow=w>h?long:short,oh=w>h?short:long,k=Math.min(ow/w,oh/h);return {w:ow,h:oh,scale:k,drawW:w*k,drawH:h*k,x:(ow-w*k)/2,y:(oh-h*k)/2}}
 function process(data,w,h,opts={}){
- const max=opts.max||2600,manual=Array.isArray(opts.corners)&&quadArea(opts.corners)>.08,model=manual?{quad:opts.corners,curved:false}:detectRGBA(data,w,h),mapping=model&&mapFor(model);
- let width=w,height=h,pixels=data,status={edges:!!mapping,manual:!!manual,curvature:model?.curved&&!!mapping?'contour':'not-confirmed',textWarp:'not-confirmed',quad:mapping?model.quad:null};
+ const max=opts.max||2600,manual=Array.isArray(opts.corners)&&quadArea(opts.corners)>.08,model=opts.fullFrame?null:manual?{quad:opts.corners,curved:false}:detectRGBA(data,w,h),mapping=model&&mapFor(model);
+ let width=w,height=h,pixels=data,status={edges:!!mapping,manual:!!manual&&!opts.fullFrame,fullFrame:!!opts.fullFrame,refined:!!model?.refined,rotated:!!model?.rotated,curvature:model?.curved&&!!mapping?'contour':'not-confirmed',textWarp:'not-confirmed',quad:mapping?model.quad:null,outline:mapping?outline(model):null};
  if(mapping){[width,height]=sizeFor(model,w,h);let k=Math.min(1,max/Math.max(width,height));width=Math.max(1,Math.round(width*k));height=Math.max(1,Math.round(height*k));pixels=resample(data,w,h,width,height,mapping)}
- if(mapping&&width>100&&height>140){let p=grayscale(pixels,width,height,600),warp=estimateWarp(p.g,p.w,p.h);if(warp){status.textWarp=warp.flat?'flat':'corrected';if(!warp.flat)pixels=resample(pixels,width,height,width,height,(u,v)=>[u,v+warpOffset(warp,u,v)])}}
+ if(mapping&&width>100&&height>140){let p=grayscale(pixels,width,height,600),warp=estimateWarp(p.g,p.w,p.h);if(warp){status.textWarp=warp.flat?'flat':'corrected';if(!warp.flat){let valid=true;for(let x=0;x<=12;x++)for(let y=0;y<=30;y++){let u=x/12,v=y/31,a=v+warpOffset(warp,u,v),b=v+1/31+warpOffset(warp,u,v+1/31);if(a<-.0001||b>1.0001||b-a<.012)valid=false}if(valid)pixels=resample(pixels,width,height,width,height,(u,v)=>[u,v+warpOffset(warp,u,v)]);else status.textWarp='not-confirmed'}}}
  improve(pixels,width,height,opts.enhance||'smart');
  return {data:pixels,w:width,h:height,status,layout:a4Layout(width,height,max)}
 }
-return{grayscale,detect,detectRGBA,mapFor,quadArea,homography,resample,estimateWarp,warpOffset,improve,a4Layout,process};
+return{grayscale,detect,detectRGBA,mapFor,outline,quadArea,homography,resample,estimateWarp,warpOffset,improve,a4Layout,process};
 });

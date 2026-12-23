@@ -29,3 +29,42 @@ const tw=450,th=600,lines=new Uint8Array(tw*th).fill(235),rows=[74,103,121,151,1
 for(let x=25;x<tw-25;x++){const d=Math.round(24*((x-tw/2)/(tw*.43))**2);for(const y of rows)for(let k=0;k<4;k++)if(x%19<14)lines[(y+d+k)*tw+x]=35}
 const warp=G.estimateWarp(lines,tw,th);assert.ok(warp&&!warp.flat);assert.ok(G.warpOffset(warp,.12,.5)*th>12);assert.ok(Math.abs(G.warpOffset(warp,.5,.5)*th)<2);assert.equal(G.estimateWarp(new Uint8Array(tw*th).fill(240),tw,th),null);
 console.log('Text-line dewarping test passed (synthetic baselines, no OCR).');
+
+// 3.5: an angled page is situated using a rotated working frame, then
+// mapped back to the original photo. Orientation is not swapped by 90°.
+const n=640;
+function diagonal(clipped=false){
+ let out=new Uint8ClampedArray(n*n*4),c=Math.cos(.65),s=Math.sin(.65);
+ for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+  let u=(x/(n-1)-.5+(clipped?.19:0))*c+(y/(n-1)-.5)*s,v=-(x/(n-1)-.5+(clipped?.19:0))*s+(y/(n-1)-.5)*c;
+  let inside=Math.abs(u)<.27&&Math.abs(v)<.36,z=inside?230:40,i=(y*n+x)*4;
+  if(inside&&u>-.24&&u<.24&&Math.abs(v)<.28&&Math.floor((v+.28)*450)%15<2&&Math.floor((u+.24)*170)%6!==0)z=28;
+  out[i]=out[i+1]=out[i+2]=z;out[i+3]=255;
+ }
+ return out
+}
+let rotated=G.detectRGBA(diagonal(),n,n);assert.ok(rotated?.rotated,'diagonal paper');assert.ok(Math.abs(G.quadArea(rotated.quad)-.54*.72)<.035,'diagonal area');
+let rPage=G.process(diagonal(),n,n,{max:n,enhance:'original'});assert.ok(rPage.status.rotated&&rPage.status.edges);assert.ok(rPage.h>rPage.w,'portrait orientation retained');assert.equal(rPage.status.outline.length,96);
+assert.equal(G.detectRGBA(diagonal(true),n,n),null,'clipped diagonal detected as incomplete');
+
+// Near-edge colored markers must remain; a safety rim is intentional.
+const ww=800,hh=1000,edgeDoc=new Uint8ClampedArray(ww*hh*4);
+for(let y=0;y<hh;y++)for(let x=0;x<ww;x++){let i=(y*ww+x)*4,z=x>=100&&x<=700&&y>=90&&y<=910?228:55;
+ edgeDoc[i]=edgeDoc[i+1]=edgeDoc[i+2]=z;edgeDoc[i+3]=255;
+ if(y>=104&&y<=125&&x>=102&&x<=108){edgeDoc[i]=215;edgeDoc[i+1]=30;edgeDoc[i+2]=30}
+ if(y>=875&&y<=889&&x>=690&&x<=697){edgeDoc[i]=30;edgeDoc[i+1]=50;edgeDoc[i+2]=220}}
+let safe=G.process(edgeDoc,ww,hh,{max:1000,enhance:'original'});assert.ok(safe.status.edges);assert.ok(safe.status.refined);let red=0,blue=0;
+for(let i=0;i<safe.data.length;i+=4){if(safe.data[i]>160&&safe.data[i+1]<85&&safe.data[i+2]<85)red++;if(safe.data[i+2]>160&&safe.data[i]<85&&safe.data[i+1]<100)blue++}
+assert.ok(red>=105,'red mark next to edge preserved: '+red);assert.ok(blue>=85,'blue mark next to edge preserved: '+blue);
+const frame=G.process(edgeDoc,ww,hh,{max:1000,fullFrame:true,enhance:'original'});assert.equal(frame.status.fullFrame,true);assert.equal(frame.status.edges,false);assert.equal(frame.w,ww);assert.equal(frame.h,hh);assert.deepEqual(frame.data,edgeDoc);
+
+// Neutral illumination correction, pencil contrast, chromatic data protection.
+const sw=360,sh=500,photo=new Uint8ClampedArray(sw*sh*4);
+for(let y=0;y<sh;y++)for(let x=0;x<sw;x++){let i=(y*sw+x)*4,z=x<sw/2?133:224;if(y>=64&&y<=68)z=x<sw/2?90:160;
+ photo[i]=photo[i+1]=photo[i+2]=z;photo[i+3]=255;
+ if(x>220&&x<315&&y>210&&y<340){photo[i]=32;photo[i+1]=110;photo[i+2]=210}}
+const sample=(a,x,y)=>Array.from(a.slice((y*sw+x)*4,(y*sw+x)*4+3));
+const before=photo.slice(),out=G.improve(photo,sw,sh,'smart');
+let dark=sample(out,65,100)[0],bright=sample(out,195,100)[0];assert.ok(dark>=220,'strong shadow corrected: '+dark);assert.ok(bright-dark<=30,'lighting uniformity');
+assert.ok(dark-sample(out,65,66)[0]>=43,'faint line contrast maintained');let [r,g,b]=sample(out,260,260),[rr,gg,bb]=sample(before,260,260);assert.equal(b-r,bb-rr,'color contrast unchanged');assert.equal(g-r,gg-rr,'hue unchanged');
+console.log('3.5 tests passed: diagonal orientation, clipped diagonal, accurate curved outline, markers near edges, full frame, shadow equalization and color retention.');

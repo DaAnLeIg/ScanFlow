@@ -14,4 +14,4 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: node --check app.js && node --check export.js && node --check service-worker.js && node test-queue.cjs
+      - run: node --check app.js && node --check export.js && node --check service-worker.js && node --check geometry.js && node --check geometry-worker.js && node test-geometry.cjs && node test-queue.cjs

@@ -19,12 +19,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: node --check app.js && node --check export.js && node --check service-worker.js && node test-queue.cjs
+      - run: node --check app.js && node --check export.js && node --check service-worker.js && node --check geometry.js && node --check geometry-worker.js && node test-geometry.cjs && node test-queue.cjs
       - uses: actions/configure-pages@v5
       - name: Stage only public web files
         run: |
           mkdir -p _site
-          cp index.html style.css app.js export.js manifest.webmanifest service-worker.js PRIVACY.md _site/
+          cp index.html style.css app.js export.js geometry.js geometry-worker.js manifest.webmanifest service-worker.js PRIVACY.md _site/
           cp -r icons _site/
           touch _site/.nojekyll
       - name: Stage same-origin OCR engine and models

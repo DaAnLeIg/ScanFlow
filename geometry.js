@@ -1,4 +1,4 @@
-/* ScanFlow 3.5.1 — independent, local pixel geometry and document normalization.
+/* ScanFlow 3.6 — independent, local pixel geometry and document normalization.
    No OCR, generative reconstruction or network access. Pure raster functions
    work both in a Worker and in the Node regression tests. */
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;else root.ScanGeometry=api})(typeof self!=='undefined'?self:globalThis,function(){
@@ -108,6 +108,51 @@ function gradientModel(g,w,h,polarity){
  }}
  return fitModel(points,w,h,g,polarity,[w*.1,h*.1,w*.9,h*.9])
 }
+// Global oriented Hough voting: use the complete gradient field instead of
+// selecting a single strongest edge on each scanline. Candidate lines must
+// form a closed convex quadrilateral and have independent photometric
+// evidence along all four sides. Ambiguous alternatives are rejected.
+function houghModel(g,w,h,polarity){
+ const slopes=Array.from({length:33},(_,i)=>(i-16)*.045),step=2;
+ function lines(vertical){
+  const n=vertical?h:w,m=vertical?w:h,stride=Math.ceil(m/step)+4,bins=slopes.map(()=>new Float32Array(stride));
+  for(let y=2;y<h-2;y+=2)for(let x=2;x<w-2;x+=2){
+   let i=y*w+x,gx=(g[i+1-w]+2*g[i+1]+g[i+1+w]-g[i-1-w]-2*g[i-1]-g[i-1+w])/4,gy=(g[i+w-1]+2*g[i+w]+g[i+w+1]-g[i-w-1]-2*g[i-w]-g[i-w+1])/4;
+   let a=vertical?gx:gy,b=vertical?gy:gx,mag=Math.abs(a);if(mag<5||Math.abs(b)>mag*.8)continue;
+   let k=Math.round(-b/a/.045)+16,z=vertical?x:y,t=(vertical?y:x)-(n-1)/2;
+   for(let j=Math.max(0,k-2);j<=Math.min(32,k+2);j++){let q=Math.round((z-slopes[j]*t)/step)+1;if(q>0&&q<stride)bins[j][q]+=Math.min(38,mag)*(1-.12*Math.abs(k-j))}
+  }
+  let side=[[],[]];
+  for(let j=0;j<slopes.length;j++)for(let k=2;k<stride-2;k++){
+   let center=(k-1)*step,score=bins[j][k]+.65*(bins[j][k-1]+bins[j][k+1]);
+   if(center<m*.025||center>m*.975||score<n*.8)continue;
+   let p={a:slopes[j],b:center,score},group=center<m*.5?0:1;side[group].push(p);
+  }
+  return side.map(ps=>{ps.sort((a,b)=>b.score-a.score);let out=[];for(let p of ps){if(out.some(q=>Math.abs(q.b-p.b)<m*.035&&Math.abs(q.a-p.a)<.16))continue;
+   // Verify that votes span the edge, rather than a short printed fragment.
+   let hits=0,segments=new Set(),count=0;
+   for(let t=Math.round(n*.12);t<n*.88;t+=Math.max(2,Math.round(n/55))){
+    let z=p.b+p.a*(t-(n-1)/2);if(z<4||z>m-5)continue;count++;
+    let at=k=>vertical?sampleGray(g,w,h,k,t):sampleGray(g,w,h,t,k),best=0;
+    for(let shift=-3;shift<=3;shift++){let k=z+shift,d=Math.abs((at(k+2)+at(k+3)-at(k-2)-at(k-3))/2);best=Math.max(best,d)}
+    if(best>=5){hits++;segments.add(Math.floor(t/n*8))}
+   }
+   if(hits>=count*.55&&segments.size>=4){out.push(p);if(out.length===4)break}
+  }return out})
+ }
+ const [l,r]=lines(true),[t,b]=lines(false),models=[];
+ function cross(v,h){let x0=v.b-v.a*(hDim-1)/2,y0=h.b-h.a*(w-1)/2,d=1-v.a*h.a;if(Math.abs(d)<.15)return null;let x=(v.a*y0+x0)/d;return[x/(w-1),(h.a*x+y0)/(hDim-1)]}
+ const hDim=h;
+ for(let a of l)for(let c of r)for(let d of t)for(let e of b){
+  let q=[cross(a,d),cross(c,d),cross(c,e),cross(a,e)];if(q.some(p=>!p||p.some(x=>x<.005||x>.995)))continue;
+  let area=quadArea(q);if(area<.19||area>.985)continue;
+  let model={quad:q,curved:false,area,polarity,hough:true},edge=scoreEdges(g,w,h,model,polarity);if(!edge)continue;
+  model.contrast=edge.contrast;model.score=edge.weakest*.6+edge.contrast*.4+area*12;models.push(model)
+ }
+ models.sort((a,b)=>b.score-a.score);let best=models[0];if(!best)return null;
+ if(models.some(m=>m!==best&&m.score>best.score*.94&&m.quad.reduce((n,q,i)=>n+distance(q,best.quad[i]),0)/4>.065))return null;
+ return best
+}
 function detect(g,w,h,fast=false){
  if(w<70||h<70)return null;
  const s=smooth(g,w,h),border=[],center=[];
@@ -176,7 +221,26 @@ function detectRGBA(data,w,h,fast=false){
    if(candidates.length&&!(candidates.length>1&&candidates[1].score>candidates[0].score*.92&&Math.abs(candidates[0].area-candidates[1].area)>.07))model=candidates[0]
   }
  }
- if(model&&!fast&&!model.rotated){const hi=grayscale(data,w,h,1050);model=refine(hi.g,hi.w,hi.h,model)}
+ if(!model){
+  let options=[];for(let polarity of [1,-1]){let h=houghModel(smooth(p.g,p.w,p.h),p.w,p.h,polarity);if(h)options.push(h)}
+  options.sort((a,b)=>b.score-a.score);
+  if(options.length)model=options[0];
+ }
+ // Equal-luminance colored backgrounds can hide the edge in grayscale.
+ // Evaluate independent chromatic-opponent projections only on failure.
+ if(!model){
+  const colors=[new Uint8Array(p.w*p.h),new Uint8Array(p.w*p.h)];
+  let lo=[255,255],hi=[0,0];
+  for(let y=0;y<p.h;y++)for(let x=0;x<p.w;x++){
+   const i=(Math.min(h-1,Math.floor((y+.5)*h/p.h))*w+Math.min(w-1,Math.floor((x+.5)*w/p.w)))*4,j=y*p.w+x,r=data[i],g=data[i+1],b=data[i+2],v=[128+(r-g)*.5,128+(b-(r+g)/2)*.5];
+   for(let k=0;k<2;k++){colors[k][j]=clamp(Math.round(v[k]),0,255);lo[k]=Math.min(lo[k],v[k]);hi[k]=Math.max(hi[k],v[k])}
+  }
+  let candidates=[];
+  for(let k=0;k<2;k++)if(hi[k]-lo[k]>18){let c=detect(colors[k],p.w,p.h,fast);if(c){c.chromatic=true;candidates.push(c)}}
+  candidates.sort((a,b)=>b.score-a.score);
+  if(candidates.length&&!candidates.some(c=>c!==candidates[0]&&c.quad.reduce((n,q,i)=>n+distance(q,candidates[0].quad[i]),0)/4>.06))model=candidates[0]
+ }
+ if(model&&!fast&&!model.rotated&&!model.chromatic){const hi=grayscale(data,w,h,1050);let hough=model.hough;model=refine(hi.g,hi.w,hi.h,model);if(hough)model.hough=true}
  return model
 }
 function sizeFor(model,w,h){const q=model.quad.map(([x,y])=>[x*w,y*h]);if(!model.curved)return [Math.max(1,Math.round((distance(q[0],q[1])+distance(q[3],q[2]))/2)),Math.max(1,Math.round((distance(q[0],q[3])+distance(q[1],q[2]))/2))];const map=mapFor(model);function length(horizontal,at){let prev=null,n=0;for(let i=0;i<=40;i++){let [x,y]=horizontal?map(i/40,at):map(at,i/40),point=[x*w,y*h];if(prev)n+=distance(prev,point);prev=point}return n}return [Math.round((length(true,0)+2*length(true,.5)+length(true,1))/4),Math.round((length(false,0)+2*length(false,.5)+length(false,1))/4)]}
@@ -265,11 +329,11 @@ function improve(data,w,h,kind='smart'){
 function a4Layout(w,h,max=2600){let long=Math.round(max),short=Math.round(long*210/297),ow=w>h?long:short,oh=w>h?short:long,k=Math.min(ow/w,oh/h);return {w:ow,h:oh,scale:k,drawW:w*k,drawH:h*k,x:(ow-w*k)/2,y:(oh-h*k)/2}}
 function process(data,w,h,opts={}){
  const max=opts.max||2600,manual=Array.isArray(opts.corners)&&quadArea(opts.corners)>.08,model=opts.fullFrame?null:manual?{quad:opts.corners,curved:false}:detectRGBA(data,w,h),mapping=model&&mapFor(model);
- let width=w,height=h,pixels=data,status={edges:!!mapping,manual:!!manual&&!opts.fullFrame,fullFrame:!!opts.fullFrame,refined:!!model?.refined,rotated:!!model?.rotated,curvature:model?.curved&&!!mapping?'contour':'not-confirmed',textWarp:'not-confirmed',quad:mapping?model.quad:null,outline:mapping?outline(model):null};
+ let width=w,height=h,pixels=data,status={edges:!!mapping,manual:!!manual&&!opts.fullFrame,fullFrame:!!opts.fullFrame,refined:!!model?.refined,hough:!!model?.hough,chromatic:!!model?.chromatic,rotated:!!model?.rotated,curvature:model?.curved&&!!mapping?'contour':'not-confirmed',textWarp:'not-confirmed',quad:mapping?model.quad:null,outline:mapping?outline(model):null};
  if(mapping){[width,height]=sizeFor(model,w,h);let k=Math.min(1,max/Math.max(width,height));width=Math.max(1,Math.round(width*k));height=Math.max(1,Math.round(height*k));pixels=resample(data,w,h,width,height,mapping)}
  if(mapping&&width>100&&height>140){let p=grayscale(pixels,width,height,600),warp=estimateWarp(p.g,p.w,p.h);if(warp){status.textWarp=warp.flat?'flat':'corrected';if(!warp.flat){let valid=true;for(let x=0;x<=12;x++)for(let y=0;y<=30;y++){let u=x/12,v=y/31,a=v+warpOffset(warp,u,v),b=v+1/31+warpOffset(warp,u,v+1/31);if(a<-.0001||b>1.0001||b-a<.012)valid=false}if(valid)pixels=resample(pixels,width,height,width,height,(u,v)=>[u,v+warpOffset(warp,u,v)]);else status.textWarp='not-confirmed'}}}
  improve(pixels,width,height,opts.enhance||'smart');
  return {data:pixels,w:width,h:height,status,layout:a4Layout(width,height,max)}
 }
-return{grayscale,detect,detectRGBA,mapFor,outline,quadArea,homography,resample,estimateWarp,warpOffset,improve,a4Layout,process};
+return{grayscale,detect,houghModel,detectRGBA,mapFor,outline,quadArea,homography,resample,estimateWarp,warpOffset,improve,a4Layout,process};
 });

@@ -34,3 +34,10 @@
 #fullFrameBtn[aria-pressed="true"]{background:#e0f4eb;border-color:#159a72;color:#075c44;font-weight:650}
 #updateBtn{margin-left:auto;white-space:nowrap}#helpBtn{margin-left:5px}
 @media(max-width:770px){#updateBtn{margin-left:auto;min-width:40px}#updateBtn span{display:none}#helpBtn{margin-left:5px}.header .brand{min-width:0}.photo-actions{gap:6px}.photo-actions button{min-height:42px}}
+/* 3.6: keep core scan controls and safe update accessible on mobile. */
+#updateBtn.update-available{background:#16684f;border-color:#91d4b8;color:#fff}
+#cameraDialog .camera-controls .camera-done{background:#159b75;border-color:#47cda5;color:white;min-width:94px;min-height:54px;font-size:16px;font-weight:750;justify-self:end;display:flex;flex-direction:column;align-items:center;gap:3px;padding:9px 13px}
+#cameraDialog .camera-done small{color:#d9fff0;font-size:11px;font-weight:500}
+@media(max-width:770px){.header{gap:7px;padding:0 10px}.header .brand{gap:6px;font-size:21px}#updateBtn span{display:inline;font-size:11px}#updateBtn{padding:8px 7px;min-width:0}#helpBtn{padding:8px 9px;margin-left:0}.camera-feed video{max-height:calc(100dvh - 220px)}}
+
+#cameraDialog .camera-fallback{background:#142825;text-align:center;padding:0 12px 6px}#cameraDialog .camera-fallback .btn{background:transparent;border-color:#456b60;color:#c9e3d9;font-size:12px;padding:5px 12px;min-height:32px}

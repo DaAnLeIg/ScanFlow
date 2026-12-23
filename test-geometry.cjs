@@ -86,3 +86,21 @@ for(const [x1,y1,x2,y2] of [[100,300,145,350],[210,325,260,390],[330,355,380,410
  assert.ok(a.every((v,i)=>Math.abs(v-p[i])<=15),'printed color protected: '+p+' -> '+a);assert.ok(a.every((v,i)=>Math.abs(v-b[i])<=10),'no bright center: '+a+' vs '+b)
 }
 console.log('3.5.1 regression passed: pastel color and gray figures protected from bleaching / tile halos.');
+
+// Equal-luminance but different-color surroundings: grayscale alone cannot
+// identify the paper. The chromatic projection must preserve its outline.
+const cw=480,ch=640,chromatic=new Uint8ClampedArray(cw*ch*4);
+for(let y=0;y<ch;y++)for(let x=0;x<cw;x++){
+ let u=x/cw,t=y/ch,inside=u>.18&&u<.82&&t>.13&&t<.87;
+ let color=inside?[160,160,160]:[230,116,203];
+ if(inside&&t>.25&&t<.75&&u>.25&&u<.75&&y%31<2&&x%18<13)color=[55,55,55];
+ chromatic.set([...color,255],(y*cw+x)*4)
+}
+const cm=G.detectRGBA(chromatic,cw,ch);assert.ok(cm?.chromatic,'chromatic-only page');
+const cq=[[.18,.13],[.82,.13],[.82,.87],[.18,.87]];
+assert.ok(cm.quad.every((p,i)=>Math.hypot(p[0]-cq[i][0],p[1]-cq[i][1])<.015),'chromatic crop precision');
+const gray=G.grayscale(render(480,640,shapes[0][1],90,175),480,640,400);
+const hm=G.houghModel(gray.g,gray.w,gray.h,1);assert.ok(hm?.hough,'global gradient contour');
+assert.ok(hm.quad.every((p,i)=>Math.hypot(p[0]-[[.17,.17],[.79,.21],[.82,.81],[.13,.84]][i][0],p[1]-[[.17,.17],[.79,.21],[.82,.81],[.13,.84]][i][1])<.045),'Hough contour precision');
+assert.equal(G.houghModel(new Uint8Array(200*300).fill(150),200,300,1),null,'uniform background no invented contour');
+console.log('3.6 tests passed: chromatic-only boundaries, global oriented Hough contours, and blank-frame rejection.');

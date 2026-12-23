@@ -1,4 +1,4 @@
-/* ScanFlow 3.5 — independent, local pixel geometry and document normalization.
+/* ScanFlow 3.5.1 — independent, local pixel geometry and document normalization.
    No OCR, generative reconstruction or network access. Pure raster functions
    work both in a Worker and in the Node regression tests. */
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;else root.ScanGeometry=api})(typeof self!=='undefined'?self:globalThis,function(){
@@ -227,10 +227,20 @@ function improve(data,w,h,kind='smart'){
  const nx=clamp(Math.round(w/90),8,24),ny=clamp(Math.round(h/90),8,24),white=new Float32Array(nx*ny),strength=new Float32Array(nx*ny);
  for(let ty=0;ty<ny;ty++)for(let tx=0;tx<nx;tx++){
   let hist=new Uint32Array(256),cnt=0,neutral=0;let step=Math.max(1,Math.floor(Math.min(w/nx,h/ny)/24));
-  for(let y=Math.floor(ty*h/ny);y<Math.floor((ty+1)*h/ny);y+=step)for(let x=Math.floor(tx*w/nx);x<Math.floor((tx+1)*w/nx);x+=step){let i=(y*w+x)*4,r=data[i],g=data[i+1],b=data[i+2],l=Math.round(.299*r+.587*g+.114*b);cnt++;if(Math.max(r,g,b)-Math.min(r,g,b)<=46){hist[l]++;neutral++}}
+  for(let y=Math.floor(ty*h/ny);y<Math.floor((ty+1)*h/ny);y+=step)for(let x=Math.floor(tx*w/nx);x<Math.floor((tx+1)*w/nx);x+=step){let i=(y*w+x)*4,r=data[i],g=data[i+1],b=data[i+2],l=Math.round(.299*r+.587*g+.114*b);cnt++;if(Math.max(r,g,b)-Math.min(r,g,b)<=22){hist[l]++;neutral++}}
   const q=f=>{let a=0;for(let i=255;i>=0;i--){a+=hist[i];if(a>=neutral*f)return i}return 0},p=q(.16),m=q(.50),i=ty*nx+tx;
   white[i]=p;let coverage=neutral/Math.max(1,cnt),uniformity=clamp(1-(p-m-18)/80,.15,1);
   strength[i]=p>=100&&neutral>=8?clamp((coverage-.34)/.46,0,1)*uniformity:0;
+ }
+ // An enclosed midtone island in a bright sheet is more likely printed
+ // graphics than a sheet-wide shadow. Do not bleach it. A shadow that
+ // continues to the edge of the frame remains eligible for normalization.
+ const sorted=Array.from(white).filter((v,i)=>strength[i]>.45).sort((a,b)=>a-b),reference=sorted[Math.floor(sorted.length*.70)]||0;
+ if(reference>=170){
+  const dark=new Uint8Array(nx*ny),connected=new Uint8Array(nx*ny),queue=[];
+  for(let j=0;j<ny;j++)for(let i=0;i<nx;i++){let k=j*nx+i;dark[k]=white[k]>=100&&white[k]<reference-33&&strength[k]>.2?1:0;if(dark[k]&&(i===0||i===nx-1||j===0||j===ny-1)){connected[k]=1;queue.push(k)}}
+  for(let p=0;p<queue.length;p++){let i=queue[p],x=i%nx,y=Math.floor(i/nx);for(let k of [x?i-1:-1,x<nx-1?i+1:-1,y?i-nx:-1,y<ny-1?i+nx:-1])if(k>=0&&dark[k]&&!connected[k]){connected[k]=1;queue.push(k)}}
+  for(let i=0;i<dark.length;i++)if(dark[i]&&!connected[i])strength[i]*=.10
  }
  const at=(arr,a,b)=>arr[Math.min(ny-1,b)*nx+Math.min(nx-1,a)];
  for(let y=0;y<h;y++){let gy=clamp((y+.5)*ny/h-.5,0,ny-1),iy=Math.floor(gy),fy=gy-iy;
@@ -239,7 +249,7 @@ function improve(data,w,h,kind='smart'){
    let i=(y*w+x)*4,r=data[i],g=data[i+1],b=data[i+2],l=.299*r+.587*g+.114*b,high=Math.max(r,g,b),low=Math.min(r,g,b),sat=high-low,background=coverage>.015?(a*at(white,ix,iy)+b0*at(white,ix+1,iy)+c*at(white,ix,iy+1)+d*at(white,ix+1,iy+1))/coverage:247;
    // Local paper values are estimated from the high percentile, never from
    // individual text strokes; preserve contrast of faint pencil and ink.
-   let relative=clamp(l/Math.max(100,background),0,1),colorProtect=clamp(1-sat/95,.10,1),inkProtect=clamp((l-18)/70,0,1);
+   let relative=clamp(l/Math.max(100,background),0,1),colorProtect=Math.pow(clamp((22-sat)/16,0,1),2),inkProtect=clamp((l-18)/70,0,1);
    let delta=clamp(247-background,0,120)*Math.pow(relative,1.55)*coverage*colorProtect*inkProtect;
    delta-=Math.min(9,Math.max(0,(.68-relative)*18))*coverage*colorProtect*clamp(l/32,0,1);
    // Luminance changes only: do not clip a color channel and change its hue.

@@ -68,3 +68,21 @@ const before=photo.slice(),out=G.improve(photo,sw,sh,'smart');
 let dark=sample(out,65,100)[0],bright=sample(out,195,100)[0];assert.ok(dark>=220,'strong shadow corrected: '+dark);assert.ok(bright-dark<=30,'lighting uniformity');
 assert.ok(dark-sample(out,65,66)[0]>=43,'faint line contrast maintained');let [r,g,b]=sample(out,260,260),[rr,gg,bb]=sample(before,260,260);assert.equal(b-r,bb-rr,'color contrast unchanged');assert.equal(g-r,gg-rr,'hue unchanged');
 console.log('3.5 tests passed: diagonal orientation, clipped diagonal, accurate curved outline, markers near edges, full frame, shadow equalization and color retention.');
+// Regression: on real-looking document illustration, pastel bars and a gray
+// solid figure must not receive a bright center / gradient from tile whitening.
+const iw=480,ih=640,fig=new Uint8ClampedArray(iw*ih*4);
+function inBox(x,y,l,t,r,b){return x>=l&&x<r&&y>=t&&y<b}
+for(let y=0;y<ih;y++)for(let x=0;x<iw;x++){let i=(y*iw+x)*4,v=[236,235,231];
+ if(inBox(x,y,45,200,435,465))v=[216,231,224];
+ if(inBox(x,y,65,225,170,440))v=[128,157,141];
+ if(inBox(x,y,185,270,290,440))v=[164,189,177];
+ if(inBox(x,y,305,320,410,440))v=[189,210,197];
+ if(inBox(x,y,140,480,335,600))v=[160,160,160];
+ fig[i]=v[0];fig[i+1]=v[1];fig[i+2]=v[2];fig[i+3]=255}
+const figBefore=fig.slice(),figOut=G.improve(fig,iw,ih,'smart');
+const rgb=(a,x,y)=>Array.from(a.slice((y*iw+x)*4,(y*iw+x)*4+3));
+for(const [x1,y1,x2,y2] of [[100,300,145,350],[210,325,260,390],[330,355,380,410],[170,510,260,565]]){
+ const p=rgb(figBefore,x1,y1),a=rgb(figOut,x1,y1),b=rgb(figOut,x2,y2);
+ assert.ok(a.every((v,i)=>Math.abs(v-p[i])<=15),'printed color protected: '+p+' -> '+a);assert.ok(a.every((v,i)=>Math.abs(v-b[i])<=10),'no bright center: '+a+' vs '+b)
+}
+console.log('3.5.1 regression passed: pastel color and gray figures protected from bleaching / tile halos.');

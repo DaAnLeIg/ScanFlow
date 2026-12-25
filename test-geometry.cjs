@@ -104,3 +104,9 @@ const hm=G.houghModel(gray.g,gray.w,gray.h,1);assert.ok(hm?.hough,'global gradie
 assert.ok(hm.quad.every((p,i)=>Math.hypot(p[0]-[[.17,.17],[.79,.21],[.82,.81],[.13,.84]][i][0],p[1]-[[.17,.17],[.79,.21],[.82,.81],[.13,.84]][i][1])<.045),'Hough contour precision');
 assert.equal(G.houghModel(new Uint8Array(200*300).fill(150),200,300,1),null,'uniform background no invented contour');
 console.log('3.6 tests passed: chromatic-only boundaries, global oriented Hough contours, and blank-frame rejection.');
+
+const inner361=[[.39,.4],[.6,.4],[.6,.61],[.39,.61]];
+const crop361=G.process(render(W,H,shapes[0][1]),W,H,{max:640,corners:inner361});
+assert.deepStrictEqual(crop361.status.quad,inner361);
+assert.ok(crop361.status.manual);
+assert.throws(()=>G.process(render(W,H,shapes[0][1]),W,H,{max:640,corners:[...inner361].reverse()}));

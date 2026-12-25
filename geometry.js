@@ -328,7 +328,8 @@ function improve(data,w,h,kind='smart'){
 }
 function a4Layout(w,h,max=2600){let long=Math.round(max),short=Math.round(long*210/297),ow=w>h?long:short,oh=w>h?short:long,k=Math.min(ow/w,oh/h);return {w:ow,h:oh,scale:k,drawW:w*k,drawH:h*k,x:(ow-w*k)/2,y:(oh-h*k)/2}}
 function process(data,w,h,opts={}){
- const max=opts.max||2600,manual=Array.isArray(opts.corners)&&quadArea(opts.corners)>.08,model=opts.fullFrame?null:manual?{quad:opts.corners,curved:false}:detectRGBA(data,w,h),mapping=model&&mapFor(model);
+ const max=opts.max||2600,manual=Array.isArray(opts.corners)&&quadArea(opts.corners)>.01,model=opts.fullFrame?null:manual?{quad:opts.corners,curved:false}:detectRGBA(data,w,h),mapping=model&&mapFor(model);
+ if(opts.corners&&(!manual||!mapping))throw Error('Проверь ручные границы страницы');
  let width=w,height=h,pixels=data,status={edges:!!mapping,manual:!!manual&&!opts.fullFrame,fullFrame:!!opts.fullFrame,refined:!!model?.refined,hough:!!model?.hough,chromatic:!!model?.chromatic,rotated:!!model?.rotated,curvature:model?.curved&&!!mapping?'contour':'not-confirmed',textWarp:'not-confirmed',quad:mapping?model.quad:null,outline:mapping?outline(model):null};
  if(mapping){[width,height]=sizeFor(model,w,h);let k=Math.min(1,max/Math.max(width,height));width=Math.max(1,Math.round(width*k));height=Math.max(1,Math.round(height*k));pixels=resample(data,w,h,width,height,mapping)}
  if(mapping&&width>100&&height>140){let p=grayscale(pixels,width,height,600),warp=estimateWarp(p.g,p.w,p.h);if(warp){status.textWarp=warp.flat?'flat':'corrected';if(!warp.flat){let valid=true;for(let x=0;x<=12;x++)for(let y=0;y<=30;y++){let u=x/12,v=y/31,a=v+warpOffset(warp,u,v),b=v+1/31+warpOffset(warp,u,v+1/31);if(a<-.0001||b>1.0001||b-a<.012)valid=false}if(valid)pixels=resample(pixels,width,height,width,height,(u,v)=>[u,v+warpOffset(warp,u,v)]);else status.textWarp='not-confirmed'}}}
@@ -337,3 +338,4 @@ function process(data,w,h,opts={}){
 }
 return{grayscale,detect,houghModel,detectRGBA,mapFor,outline,quadArea,homography,resample,estimateWarp,warpOffset,improve,a4Layout,process};
 });
+

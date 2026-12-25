@@ -41,3 +41,8 @@
 @media(max-width:770px){.header{gap:7px;padding:0 10px}.header .brand{gap:6px;font-size:21px}#updateBtn span{display:inline;font-size:11px}#updateBtn{padding:8px 7px;min-width:0}#helpBtn{padding:8px 9px;margin-left:0}.camera-feed video{max-height:calc(100dvh - 220px)}}
 
 #cameraDialog .camera-fallback{background:#142825;text-align:center;padding:0 12px 6px}#cameraDialog .camera-fallback .btn{background:transparent;border-color:#456b60;color:#c9e3d9;font-size:12px;padding:5px 12px;min-height:32px}
+
+#cameraDialog #cameraReview{justify-self:start;display:grid;gap:4px;min-height:54px;max-width:100%;padding:6px}
+#cameraCount{font-size:10px;line-height:1.2;font-weight:400}
+#draftPDF{margin:12px;white-space:normal}
+#draftPDF[hidden]{display:none}

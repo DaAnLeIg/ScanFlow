@@ -45,7 +45,7 @@ function diagonal(clipped=false){
 }
 let rotated=G.detectRGBA(diagonal(),n,n);assert.ok(rotated?.rotated,'diagonal paper');assert.ok(Math.abs(G.quadArea(rotated.quad)-.54*.72)<.035,'diagonal area');
 let rPage=G.process(diagonal(),n,n,{max:n,enhance:'original'});assert.ok(rPage.status.rotated&&rPage.status.edges);assert.ok(rPage.h>rPage.w,'portrait orientation retained');assert.equal(rPage.status.outline.length,96);
-assert.equal(G.detectRGBA(diagonal(true),n,n),null,'clipped diagonal detected as incomplete');
+const cutCorner=G.detectRGBA(diagonal(true),n,n);assert.ok(cutCorner?.partial&&cutCorner.quad.some(p=>p[0]<0)&&Math.abs(cutCorner.area-.54*.72)<.025,'extrapolate a clipped diagonal without cropping visible paper');
 
 // Near-edge colored markers must remain; a safety rim is intentional.
 const ww=800,hh=1000,edgeDoc=new Uint8ClampedArray(ww*hh*4);
@@ -110,3 +110,34 @@ const crop361=G.process(render(W,H,shapes[0][1]),W,H,{max:640,corners:inner361})
 assert.deepStrictEqual(crop361.status.quad,inner361);
 assert.ok(crop361.status.manual);
 assert.throws(()=>G.process(render(W,H,shapes[0][1]),W,H,{max:640,corners:[...inner361].reverse()}));
+
+
+// 3.6.2: arbitrary rotation, unreliable edges, and missing margins.
+function sheet362(deg,offset=0,hand=false,twist=0){
+ const n=440,a=new Uint8ClampedArray(n*n*4),rad=deg*Math.PI/180,c=Math.cos(rad),s=Math.sin(rad);
+ for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+ let u=(x/n-.5+offset)*c+(y/n-.5)*s,v=-(x/n-.5+offset)*s+(y/n-.5)*c;
+ let z=Math.abs(u)<.262&&Math.abs(v)<.37?230:40;
+ if(Math.abs(u)<.21&&Math.abs(v)<.285&&Math.floor((v+.3-twist*u*u)*400)%17<3&&x%10<8)z=24;
+ if(hand&&u<-.17&&Math.abs(v)<.07)z=100;
+ const i=(y*n+x)*4;a[i]=a[i+1]=a[i+2]=z;a[i+3]=255}
+ return a
+}
+
+for(const [angle,offset,blocked] of [[0,0,true],[21,0,true],[42,.13,false],[53,0,true],[90,0,true],[125,.13,false],[155,.13,false],[177,0,true]]){
+ const model=G.detectRGBA(sheet362(angle,offset,blocked),440,440,true);
+ assert.ok(model&&Math.abs(model.area-.524*.74)<.045,'live contour at '+angle)
+}
+for(const curve of [0,.47]){
+ const frame=sheet362(0,0,false,curve);
+ for(let i=0;i<frame.length;i+=4)if(frame[i]===40)frame[i]=frame[i+1]=frame[i+2]=230;
+ const result=G.process(frame,440,440,{enhance:'original'});
+ assert.equal(result.status.textWarp,curve?'corrected':'flat');
+ if(curve)assert.ok(result.status.textCurved);
+}
+const missing362=sheet362(0);
+for(let y=58;y<=382;y++)for(let x=0;x<140;x++){
+ const i=(y*440+x)*4;missing362[i]=missing362[i+1]=missing362[i+2]=230
+}
+assert.ok(G.detectRGBA(missing362,440,440).inferred);
+console.log('3.6.2: rotation, occlusion, off-frame margins and text-only warp passed');

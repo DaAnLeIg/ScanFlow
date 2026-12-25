@@ -1,4 +1,4 @@
-/* ScanFlow 3.6 — independent, local pixel geometry and document normalization.
+/* ScanFlow 3.6.2 — independent, local pixel geometry and document normalization.
    No OCR, generative reconstruction or network access. Pure raster functions
    work both in a Worker and in the Node regression tests. */
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;else root.ScanGeometry=api})(typeof self!=='undefined'?self:globalThis,function(){
@@ -212,9 +212,135 @@ function rotatedDetection(g,w,h,angle){
  const edge=scoreEdges(g,w,h,model,m.polarity);if(!edge||edge.weakest<8)return null;
  model.contrast=edge.contrast;model.score=edge.weakest*.6+edge.contrast*.4+area*12;return model
 }
+// Fit lines to distributed evidence. A hand can interrupt an edge without
+// becoming a new corner. Work in image pixels so rotation is isotropic.
+function partialSheet(g,w,h){
+ const W=w-1,H=h-1,cx=W/2,cy=H/2,D=Math.hypot(w,h),span=Math.min(w,h);
+ if(span<80)return null;
+ const at=(x,y)=>sampleGray(g,w,h,x,y);
+ const pts=[],bins=Array.from({length:180},()=>new Uint16Array(Math.ceil(D/2)+2)),
+ normals=bins.map((_,i)=>[Math.cos(i*Math.PI/90),Math.sin(i*Math.PI/90)]);
+ // Use broad gradients to downweight thin printed strokes.
+ for(let y=3;y<h-3;y+=2)for(let x=3;x<w-3;x+=2){
+  const i=y*w+x,gx=g[i+2]-g[i-2],gy=g[i+2*w]-g[i-2*w],mag=Math.hypot(gx,gy);
+  if(mag<22)continue;
+  if(Math.abs(at(x+gx*5/mag,y+gy*5/mag)-at(x-gx*5/mag,y-gy*5/mag))<18)continue;
+  let dx=x-cx,dy=y-cy,angle=Math.round(Math.atan2(dy,dx)*90/Math.PI);
+  if(Math.abs(dx*gx+dy*gy)<mag*span*.095)continue;
+  pts.push([dx,dy]);
+  for(let j=angle-42;j<=angle+42;j++){
+   const k=(j+180)%180,[a,b]=normals[k],d=dx*a+dy*b;
+   if(d>span*.145)bins[k][Math.round(d/2)]++
+  }
+ }
+ if(pts.length<span*.7)return null;
+ let peaks=[];
+ for(let k=0;k<180;k++)for(let r=1;r<bins[k].length-1;r++){
+  let p=bins[k],v=p[r]+.6*(p[r-1]+p[r+1]);
+  if(v>span*.07&&p[r]>=p[r-1]&&p[r]>=p[r+1])peaks.push({v,k,r:r*2})
+ }
+ peaks.sort((a,b)=>b.v-a.v);
+ const edges=[],dot=(l,m)=>l.a*m.a+l.b*m.b;
+ for(const peak of peaks.slice(0,160)){
+  let [a,b]=normals[peak.k],r=peak.r;
+  if(edges.some(l=>a*l.a+b*l.b>.98&&Math.abs(l.r-r)<span*.045))continue;
+  // Robust orthogonal line fit in a shrinking band.
+  for(const eps of [5,3]){
+   let sx=0,sy=0,sxx=0,sxy=0,n=0;
+   for(let [x,y] of pts){let u=b*x-a*y,v=a*x+b*y-r;if(Math.abs(v)>eps)continue;
+    sx+=u;sy+=v;sxx+=u*u;sxy+=u*v;n++}
+   if(n<12||n*sxx-sx*sx<n*n*20)break;
+   let slope=clamp((n*sxy-sx*sy)/(n*sxx-sx*sx),-.06,.06),norm=Math.hypot(1,slope);
+   r=(r+(sy-slope*sx)/n)/norm;[a,b]=[(a-b*slope)/norm,(b+a*slope)/norm]
+  }
+  if(edges.some(l=>a*l.a+b*l.b>.98&&Math.abs(l.r-r)<span*.04))continue;
+  let signs=[[],[]];
+  for(let t=-D/2;t<D/2;t+=3){
+   let x=cx+a*r+b*t,y=cy+b*r-a*t;if(x<4||y<4||x>W-4||y>H-4)continue;
+   let diff=at(x-a*3,y-b*3)-at(x+a*3,y+b*3);
+   if(Math.abs(diff)<19)continue;
+   let far=at(x-a*6,y-b*6)-at(x+a*6,y+b*6);
+   if(diff*far>180)signs[diff>0?1:0].push(t)
+  }
+  let sign=signs[1].length>=signs[0].length?1:0,s=signs[sign];
+  if(s.length*3<span*.23||s[s.length-1]-s[0]<span*.29)continue;
+  edges.push({a,b,r,sign,score:s.length});
+  if(edges.length>=14)break;
+ }
+ function cross(l,m){let d=l.a*m.b-l.b*m.a;return [(cx+(l.r*m.b-l.b*m.r)/d)/W,(cy+(l.a*m.r-l.r*m.a)/d)/H]}
+ let best=null;
+ for(const left of edges)for(const right of edges){
+  if(dot(left,right)>-.75||left.sign!==right.sign)continue;
+  const ends=edges.filter(e=>e.sign===left.sign&&Math.abs(dot(e,left))<.57&&Math.abs(dot(e,right))<.57);
+  for(const top of ends)for(let bottom of [...ends,null]){
+   if(left.a*top.b-left.b*top.a<.6)continue;
+   if(bottom&&dot(top,bottom)>-.75)continue;
+   if(!bottom){
+    let a=-top.a,b=-top.b,r=Math.abs(a)*cx+Math.abs(b)*cy;
+    bottom={a,b,r,inferred:true,score:0}
+   }
+   let q=[cross(left,top),cross(right,top),cross(right,bottom),cross(left,bottom)];
+   if(q.some(p=>p.some(v=>!Number.isFinite(v)||v<-.23||v>1.23)))continue;
+   let area=0,outside=0,score=0,valid=true;
+   for(let i=0;i<4;i++){
+    const p=q[i],z=q[(i+1)%4],line=[top,right,bottom,left][i];
+    area+=p[0]*z[1]-p[1]*z[0];outside+=p.some(v=>v<0||v>1)?1:0;
+    if(line.inferred)continue;
+    let visible=0,hits=0,regions=0;
+    for(let j=2;j<48;j++){
+     let x=(p[0]+(z[0]-p[0])*j/50)*W,y=(p[1]+(z[1]-p[1])*j/50)*H;
+     if(x<4||x>W-4||y<4||y>H-4)continue;
+     visible++;
+     let d=at(x-line.a*3,y-line.b*3)-at(x+line.a*3,y+line.b*3);
+     if((line.sign?d:-d)>15){hits++;regions|=1<<Math.floor(j/10)}
+    }
+    if(visible<15||hits<visible*.56||regions.toString(2).split('1').length<4){valid=false;break}
+    score+=hits/visible
+   }
+   area/=2;if(!valid||area<.19||area>1.35||outside>3||!homography(q))continue;
+   score+=area*.3-outside*.03;
+   if(best&&score<=best.score)continue;
+   let turn=0,dx=-2;
+   for(let i=0;i<4;i++){let p=q[i],z=q[(i+1)%4],d=(z[0]-p[0])*W/Math.hypot((z[0]-p[0])*W,(z[1]-p[1])*H);if(d>dx){dx=d;turn=i}}
+   best={quad:q.slice(turn).concat(q.slice(0,turn)),score,area,curved:false,partial:!!outside||!!bottom.inferred,inferred:!!bottom.inferred,robust:true}
+  }
+ }
+ return best
+}
+// Projection of local ink contrast, independent of the perimeter. No OCR.
+function textAngle(g,w,h){
+ const points=[],r=Math.max(3,Math.round(Math.min(w,h)*.012));
+ for(let y=r;y<h-r;y+=2)for(let x=r;x<w-r;x+=2){
+  let i=y*w+x,v=g[i],bg=(g[i-r]+g[i+r]+g[i-r*w]+g[i+r*w])/4;
+  if(bg>118&&bg-v>35)points.push([x-w/2,y-h/2])
+ }
+ if(points.length<110||points.length>w*h*.047)return null;
+ const n=Math.ceil(Math.hypot(w,h))+6,profile=new Float32Array(n);
+ function energy(deg){
+  let a=deg*Math.PI/180,c=Math.cos(a),s=Math.sin(a);
+  profile.fill(0);
+  for(let [x,y] of points){let t=(y*c-x*s+n)/3,k=Math.floor(t);profile[k]+=1-(t-k);profile[k+1]+=t-k}
+  let e=0,peaks=0;
+  for(let j=2;j<n-2;j++){let d=profile[j]-(profile[j-2]+profile[j+2])*.5;e+=Math.max(0,d)**2;if(d>4&&profile[j]>=profile[j-1]&&profile[j]>profile[j+1])peaks++}
+  return {deg,e,peaks}
+ }
+ let scores=[];for(let d=-90;d<90;d+=2)scores.push(energy(d));
+ scores.sort((a,b)=>b.e-a.e);let best=scores[0],base=best.deg;
+ for(let i=-7;i<=7;i++){let m=energy(base+i*.25);if(m.e>best.e)best=m}
+ if(best.peaks<4||best.e<scores[45].e*3||best.e<scores[6].e*1.22)return null;
+ return best.deg
+}
+function textFrame(p){
+ const deg=textAngle(p.g,p.w,p.h);if(deg==null||Math.abs(deg)<.65)return null;
+ let a=deg*Math.PI/180,c=Math.cos(a),s=Math.sin(a),w=p.w-1,h=p.h-1;
+ const W=Math.abs(c)*w+Math.abs(s)*h,H=Math.abs(c)*h+Math.abs(s)*w;
+ const quad=[[-1,-1],[1,-1],[1,1],[-1,1]].map(([u,v])=>[.5+(W*u*c-H*v*s)/(2*w),.5+(W*u*s+H*v*c)/(2*h)]);
+ return {quad,curved:false,textOnly:true,partial:true}
+}
+
 function detectRGBA(data,w,h,fast=false){
  const p=grayscale(data,w,h,fast?300:480);let model=detect(p.g,p.w,p.h,fast);
- if(!model&&!fast){
+ if(!model){
   // A low-detail frame cannot have a reliable visible document contour.
   let lo=255,hi=0;for(let v of p.g){lo=Math.min(lo,v);hi=Math.max(hi,v)}
   if(hi-lo>=25){let candidates=[];for(let angle of [-Math.PI/5,Math.PI/5]){let m=rotatedDetection(p.g,p.w,p.h,angle);if(m)candidates.push(m)}candidates.sort((a,b)=>b.score-a.score);
@@ -241,6 +367,7 @@ function detectRGBA(data,w,h,fast=false){
   if(candidates.length&&!candidates.some(c=>c!==candidates[0]&&c.quad.reduce((n,q,i)=>n+distance(q,candidates[0].quad[i]),0)/4>.06))model=candidates[0]
  }
  if(model&&!fast&&!model.rotated&&!model.chromatic){const hi=grayscale(data,w,h,1050);let hough=model.hough;model=refine(hi.g,hi.w,hi.h,model);if(hough)model.hough=true}
+ if(!model||model.area<.26){const alt=partialSheet(p.g,p.w,p.h);if(alt&&(!model||!alt.inferred&&alt.area>model.area*1.25))model=alt}
  return model
 }
 function sizeFor(model,w,h){const q=model.quad.map(([x,y])=>[x*w,y*h]);if(!model.curved)return [Math.max(1,Math.round((distance(q[0],q[1])+distance(q[3],q[2]))/2)),Math.max(1,Math.round((distance(q[0],q[3])+distance(q[1],q[2]))/2))];const map=mapFor(model);function length(horizontal,at){let prev=null,n=0;for(let i=0;i<=40;i++){let [x,y]=horizontal?map(i/40,at):map(at,i/40),point=[x*w,y*h];if(prev)n+=distance(prev,point);prev=point}return n}return [Math.round((length(true,0)+2*length(true,.5)+length(true,1))/4),Math.round((length(false,0)+2*length(false,.5)+length(false,1))/4)]}
@@ -257,9 +384,26 @@ function resample(src,w,h,ow,oh,map){
 // Estimate text-line bending geometrically without recognizing any characters.
 // Profiles of dark ink along adjacent vertical strips are compared in bands.
 // Only accept a coherent, smooth, well-supported displacement field.
-function estimateWarp(g,w,h){
+function estimateWarp(g,w,h,focus=false){
+ if(focus===true){
+  const active=[],r=Math.max(3,Math.round(h*.009));
+  for(let x=0;x<w;x++){
+   let count=0;
+   for(let y=r;y<h-r;y+=2){
+    const i=y*w+x;
+    if(g[i]<175&&g[i-w*r]+g[i+w*r]-2*g[i]>65)count++
+   }
+   if(count>=Math.max(5,h*.012))active.push(x)
+  }
+  if(active.length<w*.12)return null;
+  let left=active[Math.floor(active.length*.04)],right=active[Math.floor(active.length*.96)];
+  if(right-left<w*.2)return null;
+  const a=clamp(left/w,.05,.85),b=clamp(right/w,.15,.95);
+  if(b-a<.18)return null;
+  const model=estimateWarp(g,w,h,[a,b]);return model
+ }
  if(w<100||h<140)return null;
- let n=9,xs=Array.from({length:n},(_,i)=>.12+.76*i/(n-1)),profiles=[],dy=Math.max(3,Math.round(h*.009)),half=Math.max(3,Math.round(w*.035));
+ let [start,end]=focus||[.12,.88],n=9,xs=Array.from({length:n},(_,i)=>start+(end-start)*i/(n-1)),profiles=[],dy=Math.max(3,Math.round(h*.009)),half=Math.max(3,Math.round(w*.035));
  for(let x of xs){let p=new Float64Array(h),cx=Math.round(x*(w-1));for(let y=dy;y<h-dy;y++){let v=0;for(let xx=cx-half;xx<=cx+half;xx++){let a=g[y*w+xx],b=(g[(y-dy)*w+xx]+g[(y+dy)*w+xx])/2;v+=Math.max(0,b-a-7)}p[y]=v/(2*half+1)}profiles.push(p)}
  function pair(p,q,lo,hi){
  let max=Math.max(3,Math.min(24,Math.round(h*.038))),scores=[],peaks=0;for(let y=lo+2;y<hi-2;y++)if(p[y]>3&&p[y]>=p[y-1]&&p[y]>p[y+1])peaks++;if(peaks<3)return null;
@@ -276,7 +420,7 @@ function estimateWarp(g,w,h){
  if(bands.some(b=>b.slice(1,-1).some((v,i)=>Math.abs(b[i]-2*v+b[i+2])>.022)))return null;
  if(Math.max(...bands.flat().map(Math.abs))<2.5/h)return{xs,bands,flat:true};return{xs,bands,flat:false}
 }
-function warpOffset(m,u,v){let t=clamp((u-.12)/.76*8,0,8),i=Math.floor(t),f=t-i,at=b=>b[i]*(1-f)+b[Math.min(8,i+1)]*f,z=clamp((v-.275)/.225,0,2),j=Math.floor(z),g=z-j;
+function warpOffset(m,u,v){let t=clamp((u-m.xs[0])/(m.xs[8]-m.xs[0])*8,0,8),i=Math.floor(t),f=t-i,at=b=>b[i]*(1-f)+b[Math.min(8,i+1)]*f,z=clamp((v-.275)/.225,0,2),j=Math.floor(z),g=z-j;
  return (at(m.bands[j])*(1-g)+at(m.bands[Math.min(2,j+1)])*g)*clamp(Math.min(v/.18,(1-v)/.18),0,1)
 }
 // Conservative photometric correction. Local high-percentile white estimate is
@@ -328,14 +472,29 @@ function improve(data,w,h,kind='smart'){
 }
 function a4Layout(w,h,max=2600){let long=Math.round(max),short=Math.round(long*210/297),ow=w>h?long:short,oh=w>h?short:long,k=Math.min(ow/w,oh/h);return {w:ow,h:oh,scale:k,drawW:w*k,drawH:h*k,x:(ow-w*k)/2,y:(oh-h*k)/2}}
 function process(data,w,h,opts={}){
- const max=opts.max||2600,manual=Array.isArray(opts.corners)&&quadArea(opts.corners)>.01,model=opts.fullFrame?null:manual?{quad:opts.corners,curved:false}:detectRGBA(data,w,h),mapping=model&&mapFor(model);
+ const max=opts.max||2600,manual=Array.isArray(opts.corners)&&quadArea(opts.corners)>.01,model=opts.fullFrame?null:manual?{quad:opts.corners,curved:false}:detectRGBA(data,w,h)||textFrame(grayscale(data,w,h,480)),mapping=model&&mapFor(model);
  if(opts.corners&&(!manual||!mapping))throw Error('Проверь ручные границы страницы');
- let width=w,height=h,pixels=data,status={edges:!!mapping,manual:!!manual&&!opts.fullFrame,fullFrame:!!opts.fullFrame,refined:!!model?.refined,hough:!!model?.hough,chromatic:!!model?.chromatic,rotated:!!model?.rotated,curvature:model?.curved&&!!mapping?'contour':'not-confirmed',textWarp:'not-confirmed',quad:mapping?model.quad:null,outline:mapping?outline(model):null};
+ let width=w,height=h,pixels=data,status={partial:!!model?.partial,inferred:!!model?.inferred,textOnly:!!model?.textOnly,edges:!!mapping&&!model.textOnly,manual:!!manual&&!opts.fullFrame,fullFrame:!!opts.fullFrame,refined:!!model?.refined,hough:!!model?.hough,chromatic:!!model?.chromatic,rotated:!!model?.rotated,curvature:model?.curved&&!!mapping?'contour':'not-confirmed',textWarp:'not-confirmed',quad:mapping?model.quad:null,outline:mapping?outline(model):null};
  if(mapping){[width,height]=sizeFor(model,w,h);let k=Math.min(1,max/Math.max(width,height));width=Math.max(1,Math.round(width*k));height=Math.max(1,Math.round(height*k));pixels=resample(data,w,h,width,height,mapping)}
- if(mapping&&width>100&&height>140){let p=grayscale(pixels,width,height,600),warp=estimateWarp(p.g,p.w,p.h);if(warp){status.textWarp=warp.flat?'flat':'corrected';if(!warp.flat){let valid=true;for(let x=0;x<=12;x++)for(let y=0;y<=30;y++){let u=x/12,v=y/31,a=v+warpOffset(warp,u,v),b=v+1/31+warpOffset(warp,u,v+1/31);if(a<-.0001||b>1.0001||b-a<.012)valid=false}if(valid)pixels=resample(pixels,width,height,width,height,(u,v)=>[u,v+warpOffset(warp,u,v)]);else status.textWarp='not-confirmed'}}}
+ if(!opts.fullFrame&&width>100&&height>100){
+ let p=grayscale(pixels,width,height,600);
+ // A sheet can be photographed sideways. Measure the baselines after
+ // perspective correction; never override an explicit rotation or crop.
+ const angle=manual||opts.rotation||model?.textOnly?null:textAngle(p.g,p.w,p.h);
+ if(angle!=null&&Math.abs(angle)>73){
+  const turn=angle>0?((u,v)=>[1-v,u]):((u,v)=>[v,1-u]);
+  pixels=resample(pixels,width,height,height,width,turn);
+  [width,height]=[height,width];status.rotated=true;p=grayscale(pixels,width,height,600)
+ }
+ let warp=estimateWarp(p.g,p.w,p.h)||estimateWarp(p.g,p.w,p.h,true);
+ if(warp&&!warp.flat){
+  const bend=warp.bands.map(row=>Math.max(...row.map((d,i)=>Math.abs(d-row[0]-(row[8]-row[0])*i/8))));
+  status.baselineBend=median(bend);status.textCurved=status.baselineBend*p.h>2;
+ }
+ if(warp){status.textWarp=warp.flat?'flat':'corrected';if(!warp.flat){let valid=true;for(let x=0;x<=12;x++)for(let y=0;y<=30;y++){let u=x/12,v=y/31,a=v+warpOffset(warp,u,v),b=v+1/31+warpOffset(warp,u,v+1/31);if(a<-.0001||b>1.0001||b-a<.012)valid=false}if(valid)pixels=resample(pixels,width,height,width,height,(u,v)=>[u,v+warpOffset(warp,u,v)]);else status.textWarp='not-confirmed'}}}
  improve(pixels,width,height,opts.enhance||'smart');
  return {data:pixels,w:width,h:height,status,layout:a4Layout(width,height,max)}
 }
-return{grayscale,detect,houghModel,detectRGBA,mapFor,outline,quadArea,homography,resample,estimateWarp,warpOffset,improve,a4Layout,process};
+return{partialSheet,textAngle,grayscale,detect,houghModel,detectRGBA,mapFor,outline,quadArea,homography,resample,estimateWarp,warpOffset,improve,a4Layout,process};
 });
 

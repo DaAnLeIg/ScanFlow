@@ -56,3 +56,20 @@ console.log('PASS: PDF atomic success/rollback, confidence preservation, single 
  })()`,sandbox);
  console.log('PASS: 3.6.1 checkpoint rollback at 173, 300 ordered PDF pages, xref and page replacement');
 })().catch(e=>{console.error(e);process.exitCode=1});
+
+// Use the JPEG offsets of ScanFlow files, including drafts with long /Kids arrays.
+(async()=>{
+ const box=vm.createContext({console,Blob,TextDecoder,TextEncoder,document:{},URL});
+ vm.runInContext(fs.readFileSync('export.js','utf8')+'\n'+code,box);
+ await vm.runInContext(`(async()=>{
+ const jpeg=new Blob([new Uint8Array([255,216,255,217])]);
+ const list=Array.from({length:300},(_,i)=>({id:String(i),pdfPage:{w:240,h:340,size:jpeg.size}}));
+ const index=pdfIndex(list),pdf=new Blob([...index.parts.flatMap(p=>[p.block,jpeg]),index.tail]);
+ const zip=await zipFiles([['page-0001.jpg',jpeg]]);
+ for(const [data,name] of [[pdf,'a.pdf'],[zip,'a.zip']]){
+  let image=await firstRaster(data,name);
+  if(!image||String(new Uint8Array(await image.arrayBuffer()))!=='255,216,255,217')throw Error('invalid thumbnail '+name)
+ }
+ })()`,box);
+ console.log('3.6.2: PDF and ZIP cover extraction passed');
+})().catch(e=>{console.error(e);process.exitCode=1});

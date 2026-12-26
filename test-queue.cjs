@@ -53,6 +53,10 @@ console.log('PASS: PDF atomic success/rollback, confidence preservation, single 
   await storePage(shots[0],{width:240,height:340},new Blob(['cropped first page']));
   data=await (await readDraft(true)).text();
   if(data.includes('img-1;')||!data.includes('cropped first page')||!data.includes('img-2;'))throw Error('manual update');
+  shots[0].pdfDirty=true;
+  let blocked=false;try{await commitArchive('bad.pdf')}catch{blocked=true}
+  if(!blocked||!(await (await readDraft()).text()).includes('cropped first page'))throw Error('dirty page lost or exported');
+  shots[0].pdfDirty=false;
   records.set('imagesid1',new Blob(['original']));
   fail=true;try{await commitArchive('book.pdf')}catch{}fail=false;
   if(shots.length!==300||!records.has('imagesid1'))throw Error('archive rollback');

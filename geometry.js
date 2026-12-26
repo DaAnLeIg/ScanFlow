@@ -1,4 +1,4 @@
-/* ScanFlow 3.6.3 — independent, local pixel geometry and document normalization.
+/* ScanFlow 3.6.4 — independent, local pixel geometry and document normalization.
    No OCR, generative reconstruction or network access. Pure raster functions
    work both in a Worker and in the Node regression tests. */
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;else root.ScanGeometry=api})(typeof self!=='undefined'?self:globalThis,function(){
@@ -426,49 +426,60 @@ function warpOffset(m,u,v){let t=clamp((u-m.xs[0])/(m.xs[8]-m.xs[0])*8,0,8),i=Ma
 // Conservative photometric correction. Local high-percentile white estimate is
 // interpolated; high saturation / dark ink is protected. No thresholding or
 // reconstructing characters in the default color mode.
-function improve(data,w,h,kind='smart'){
- if(kind==='original')return data;
- if(kind==='smart'){
- // Estimate a neutral paper background on a finer adaptive grid. Restrict
- // brightening in saturated / heavily textured tiles so photos are not treated
- // as white paper. Dark ink and colored marks are retained without binarizing.
- const nx=clamp(Math.round(w/90),8,24),ny=clamp(Math.round(h/90),8,24),white=new Float32Array(nx*ny),strength=new Float32Array(nx*ny);
+// Estimate paper from local luminance quantiles, not isolated bright pixels.
+// Remove smooth color casts and paper texture; protect continuous image areas.
+function normalizePaper(data,w,h){
+ const clamp=(v,a,b)=>Math.max(a,Math.min(b,v)),tile=Math.max(24,Math.min(64,Math.round(Math.min(w,h)/15))),nx=clamp(Math.round(w/tile),5,42),ny=clamp(Math.round(h/tile),5,56),n=nx*ny;
+ const bg=new Float32Array(n),noise=new Float32Array(n),cr=new Float32Array(n),cb=new Float32Array(n),protect=new Float32Array(n),lum=new Uint8Array(w*h);
+ for(let i=0;i<lum.length;i++)lum[i]=Math.round(.299*data[i*4]+.587*data[i*4+1]+.114*data[i*4+2]);
+ const quant=(hist,count,q)=>{let s=0;for(let i=0;i<256;i++){s+=hist[i];if(s>=count*q)return i}return 255};
  for(let ty=0;ty<ny;ty++)for(let tx=0;tx<nx;tx++){
-  let hist=new Uint32Array(256),cnt=0,neutral=0;let step=Math.max(1,Math.floor(Math.min(w/nx,h/ny)/24));
-  for(let y=Math.floor(ty*h/ny);y<Math.floor((ty+1)*h/ny);y+=step)for(let x=Math.floor(tx*w/nx);x<Math.floor((tx+1)*w/nx);x+=step){let i=(y*w+x)*4,r=data[i],g=data[i+1],b=data[i+2],l=Math.round(.299*r+.587*g+.114*b);cnt++;if(Math.max(r,g,b)-Math.min(r,g,b)<=22){hist[l]++;neutral++}}
-  const q=f=>{let a=0;for(let i=255;i>=0;i--){a+=hist[i];if(a>=neutral*f)return i}return 0},p=q(.16),m=q(.50),i=ty*nx+tx;
-  white[i]=p;let coverage=neutral/Math.max(1,cnt),uniformity=clamp(1-(p-m-18)/80,.15,1);
-  strength[i]=p>=100&&neutral>=8?clamp((coverage-.34)/.46,0,1)*uniformity:0;
+  const i=ty*nx+tx,x0=Math.floor(tx*w/nx),x1=Math.floor((tx+1)*w/nx),y0=Math.floor(ty*h/ny),y1=Math.floor((ty+1)*h/ny),hist=new Uint32Array(256);let count=0;
+  const step=Math.max(1,Math.floor(Math.min(x1-x0,y1-y0)/24));
+  for(let y=y0;y<y1;y+=step)for(let x=x0;x<x1;x+=step){hist[lum[y*w+x]]++;count++}
+  const mid=quant(hist,count,.50),hi=quant(hist,count,.80);bg[i]=mid;noise[i]=clamp(4+1.45*(hi-mid),4,28);
+  let r=0,b=0,c=0,dark=0,solid=0;
+  for(let y=y0;y<y1;y+=step)for(let x=x0;x<x1;x+=step){const j=y*w+x,k=j*4,l=lum[j];if(l>=mid-7&&l<=hi+4){r+=data[k]-data[k+1];b+=data[k+2]-data[k+1];c++}if(l<mid-35)dark++;if(l<100)solid++}
+  cr[i]=r/Math.max(1,c);cb[i]=b/Math.max(1,c);if(mid<105||solid/count>.40||dark/count>.42)protect[i]=1;
  }
- // An enclosed midtone island in a bright sheet is more likely printed
- // graphics than a sheet-wide shadow. Do not bleach it. A shadow that
- // continues to the edge of the frame remains eligible for normalization.
- const sorted=Array.from(white).filter((v,i)=>strength[i]>.45).sort((a,b)=>a-b),reference=sorted[Math.floor(sorted.length*.70)]||0;
- if(reference>=170){
-  const dark=new Uint8Array(nx*ny),connected=new Uint8Array(nx*ny),queue=[];
-  for(let j=0;j<ny;j++)for(let i=0;i<nx;i++){let k=j*nx+i;dark[k]=white[k]>=100&&white[k]<reference-33&&strength[k]>.2?1:0;if(dark[k]&&(i===0||i===nx-1||j===0||j===ny-1)){connected[k]=1;queue.push(k)}}
-  for(let p=0;p<queue.length;p++){let i=queue[p],x=i%nx,y=Math.floor(i/nx);for(let k of [x?i-1:-1,x<nx-1?i+1:-1,y?i-nx:-1,y<ny-1?i+nx:-1])if(k>=0&&dark[k]&&!connected[k]){connected[k]=1;queue.push(k)}}
-  for(let i=0;i<dark.length;i++)if(dark[i]&&!connected[i])strength[i]*=.10
+ const median=a=>{a.sort((x,y)=>x-y);return a[Math.floor(a.length/2)]||0};
+ const valid=Array.from({length:n},(_,i)=>i).filter(i=>bg[i]>=110&&protect[i]===0);
+ const pr=median(valid.map(i=>cr[i])),pb=median(valid.map(i=>cb[i]));
+ const bright=valid.map(i=>bg[i]).sort((a,b)=>a-b),ref=bright[Math.floor(bright.length*.72)]||0;
+ const dark=new Uint8Array(n),connected=new Uint8Array(n),queue=[];
+ for(let y=0;y<ny;y++)for(let x=0;x<nx;x++){const i=y*nx+x;
+  const dot=cr[i]*pr+cb[i]*pb,mag=Math.hypot(cr[i],cb[i]),pm=Math.hypot(pr,pb);
+  const cast=pm>5&&mag<52&&dot>0&&Math.abs(cr[i]*pb-cb[i]*pr)<pm*12;
+  if(!cast&&Math.hypot(cr[i]-pr,cb[i]-pb)>14)protect[i]=1;
+  if(ref>=170&&bg[i]<ref-34&&bg[i]>=105){dark[i]=1;if(x===0||y===0||x===nx-1||y===ny-1||Math.min(w,h)>1000&&(x===1||y===1||x===nx-2||y===ny-2)){connected[i]=1;queue.push(i)}}
  }
- const at=(arr,a,b)=>arr[Math.min(ny-1,b)*nx+Math.min(nx-1,a)];
- for(let y=0;y<h;y++){let gy=clamp((y+.5)*ny/h-.5,0,ny-1),iy=Math.floor(gy),fy=gy-iy;
-  for(let x=0;x<w;x++){let gx=clamp((x+.5)*nx/w-.5,0,nx-1),ix=Math.floor(gx),fx=gx-ix;
-   let a=(1-fx)*(1-fy)*at(strength,ix,iy),b0=fx*(1-fy)*at(strength,ix+1,iy),c=(1-fx)*fy*at(strength,ix,iy+1),d=fx*fy*at(strength,ix+1,iy+1),coverage=a+b0+c+d;
-   let i=(y*w+x)*4,r=data[i],g=data[i+1],b=data[i+2],l=.299*r+.587*g+.114*b,high=Math.max(r,g,b),low=Math.min(r,g,b),sat=high-low,background=coverage>.015?(a*at(white,ix,iy)+b0*at(white,ix+1,iy)+c*at(white,ix,iy+1)+d*at(white,ix+1,iy+1))/coverage:247;
-   // Local paper values are estimated from the high percentile, never from
-   // individual text strokes; preserve contrast of faint pencil and ink.
-   let relative=clamp(l/Math.max(100,background),0,1),colorProtect=Math.pow(clamp((22-sat)/16,0,1),2),inkProtect=clamp((l-18)/70,0,1);
-   let delta=clamp(247-background,0,120)*Math.pow(relative,1.55)*coverage*colorProtect*inkProtect;
-   delta-=Math.min(9,Math.max(0,(.68-relative)*18))*coverage*colorProtect*clamp(l/32,0,1);
-   // Luminance changes only: do not clip a color channel and change its hue.
-   if(background>=175&&coverage>.78&&sat<=4&&l>=background-3&&l>=170)delta=255-high;
-   delta=clamp(delta,-low,255-high);if(Math.abs(delta)>.4)for(let z=0;z<3;z++)data[i+z]=data[i+z]+delta
+ for(let p=0;p<queue.length;p++){let i=queue[p],x=i%nx,y=Math.floor(i/nx);for(const k of [x?i-1:-1,x<nx-1?i+1:-1,y?i-nx:-1,y<ny-1?i+nx:-1])if(k>=0&&dark[k]&&!connected[k]){connected[k]=1;queue.push(k)}}
+ for(let i=0;i<n;i++)if(dark[i]&&!connected[i])protect[i]=1;
+ const base=protect.slice();for(let y=0;y<ny;y++)for(let x=0;x<nx;x++){let i=y*nx+x;if(base[i])continue;for(const k of [x?i-1:-1,x<nx-1?i+1:-1,y?i-nx:-1,y<ny-1?i+nx:-1])if(k>=0&&base[k]&&Math.abs(bg[k]-bg[i])<22&&Math.hypot(cr[k]-cr[i],cb[k]-cb[i])<10&&bg[i]<ref-20)protect[i]=1}
+ function smoothGrid(a){const b=a.slice();for(let y=0;y<ny;y++)for(let x=0;x<nx;x++){let vals=[];for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++)vals.push(a[clamp(y+dy,0,ny-1)*nx+clamp(x+dx,0,nx-1)]);b[y*nx+x]=median(vals)}return b}
+ const B=smoothGrid(bg),N=smoothGrid(noise);
+ const out=new Uint8Array(lum.length),weight=new Uint8Array(lum.length);
+ const xs=Array.from({length:w},(_,x)=>{let u=clamp((x+.5)*nx/w-.5,0,nx-1),i=Math.floor(u);return[i,Math.min(nx-1,i+1),u-i]});
+ for(let y=0;y<h;y++){let v=clamp((y+.5)*ny/h-.5,0,ny-1),j=Math.floor(v),j1=Math.min(ny-1,j+1),fy=v-j;
+  for(let x=0;x<w;x++){let [i,i1,fx]=xs[x],a=j*nx+i,b=j*nx+i1,c=j1*nx+i,d=j1*nx+i1;
+   const mix=q=>(q[a]*(1-fx)+q[b]*fx)*(1-fy)+(q[c]*(1-fx)+q[d]*fx)*fy;
+   let k=y*w+x,o=k*4,l=lum[k],paper=Math.max(105,mix(B)),threshold=mix(N),p=mix(protect),r=data[o]-data[o+1],bl=data[o+2]-data[o+1];
+   const chroma=Math.hypot(r-mix(cr),bl-mix(cb));p=Math.max(p,clamp((chroma-17)/22,0,1));
+   if(Math.max(data[o],data[o+1],data[o+2])-Math.min(data[o],data[o+1],data[o+2])>=55)p=1;
+   if(paper<115)p=1;
+   const left=k-(x>0?1:0),right=k+(x<w-1?1:0),up=k-(y>0?w:0),down=k+(y<h-1?w:0);
+   const filtered=(8*l+lum[left]+lum[right]+lum[up]+lum[down])/12;
+   const deficit=Math.max(0,paper-filtered-threshold);
+   out[k]=clamp(255-deficit*4,0,255);weight[k]=Math.round(255*(1-p));
   }
  }
- // Noise-gated, bounded luminance sharpening. Avoid clipping colors.
- let l=new Uint8Array(w*h);for(let i=0;i<l.length;i++)l[i]=.299*data[i*4]+.587*data[i*4+1]+.114*data[i*4+2];
- for(let y=1;y<h-1;y++)for(let x=1;x<w-1;x++){let i=y*w+x,a=l[i],avg=(l[i-1]+l[i+1]+l[i-w]+l[i+w]+a*4)/8,diff=a-avg;if(Math.abs(diff)<4)continue;let o=i*4,r=data[o],g=data[o+1],b=data[o+2],d=clamp(diff*.46,-15,15);d=clamp(d,-Math.min(r,g,b),255-Math.max(r,g,b));for(let z=0;z<3;z++)data[o+z]=data[o+z]+d}
- }else for(let i=0;i<data.length;i+=4){let g=.299*data[i]+.587*data[i+1]+.114*data[i+2],v=kind==='gray'?g:kind==='bw'?(g>155?255:0):clamp((g-128)*1.55+153,0,255);data[i]=data[i+1]=data[i+2]=v}
+ for(let y=0;y<h;y++)for(let x=0;x<w;x++){let k=y*w+x,o=k*4,f=weight[k]/255;if(!f)continue;let l=out[k],avg=(out[k-(x>0?1:0)]+out[k+(x<w-1?1:0)]+out[k-(y>0?w:0)]+out[k+(y<h-1?w:0)])/4;let value=clamp(l+clamp(.35*(l-avg),-20,20),0,255);for(let z=0;z<3;z++)data[o+z]=Math.round(data[o+z]*(1-f)+value*f)}
+ return data
+}
+function improve(data,w,h,kind='smart'){
+ if(kind==='original')return data;
+ if(kind==='smart')return normalizePaper(data,w,h);
+ for(let i=0;i<data.length;i+=4){let g=.299*data[i]+.587*data[i+1]+.114*data[i+2],v=kind==='gray'?g:kind==='bw'?(g>155?255:0):clamp((g-128)*1.55+153,0,255);data[i]=data[i+1]=data[i+2]=v}
  return data
 }
 function a4Layout(w,h,max=2600){let long=Math.round(max),short=Math.round(long*210/297),ow=w>h?long:short,oh=w>h?short:long,k=Math.min(ow/w,oh/h);return {w:ow,h:oh,scale:k,drawW:w*k,drawH:h*k,x:(ow-w*k)/2,y:(oh-h*k)/2}}

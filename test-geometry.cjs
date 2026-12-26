@@ -112,7 +112,7 @@ assert.ok(crop361.status.manual);
 assert.throws(()=>G.process(render(W,H,shapes[0][1]),W,H,{max:640,corners:[...inner361].reverse()}));
 
 
-// 3.6.3: arbitrary rotation, unreliable edges, and missing margins.
+// 3.6.4: arbitrary rotation, unreliable edges, and missing margins.
 function sheet362(deg,offset=0,hand=false,twist=0){
  const n=440,a=new Uint8ClampedArray(n*n*4),rad=deg*Math.PI/180,c=Math.cos(rad),s=Math.sin(rad);
  for(let y=0;y<n;y++)for(let x=0;x<n;x++){
@@ -140,7 +140,25 @@ for(let y=58;y<=382;y++)for(let x=0;x<140;x++){
  const i=(y*440+x)*4;missing362[i]=missing362[i+1]=missing362[i+2]=230
 }
 assert.ok(G.detectRGBA(missing362,440,440).inferred);
-console.log('3.6.3: rotation, occlusion, off-frame margins and text-only warp passed');
+console.log('3.6.4: rotation, occlusion, off-frame margins and text-only warp passed');
 
 // White paper without alteration of saturated print.
 {const w=180,h=240,a=new Uint8ClampedArray(w*h*4);for(let i=0;i<a.length;i+=4)a.set([220,220,220,255],i);G.improve(a,w,h,'smart');assert.equal(a[(100*w+80)*4],255,'paper white');}
+
+// 3.6.4: a blue-tinted shaded page, with dark text and faint strokes.
+// Whites must be normalized beside the letters, not just in empty margins.
+{
+ const w=720,h=960,a=new Uint8ClampedArray(w*h*4);
+ for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+  const bg=202-Math.round(35*y/h)+Math.round(8*Math.sin(x*.035)),ink=x>75&&x<645&&y>80&&y<880&&y%31<4&&x%23<17;
+  const v=bg-(ink?65:0),i=(y*w+x)*4;a.set([v-9,v,v+12,255],i)
+ }
+ G.improve(a,w,h,'smart');
+ let white=0,black=0,nn=0,tt=0;
+ for(let y=120;y<840;y++)for(let x=100;x<620;x++){
+  let i=(y*w+x)*4;
+  if(y%31>6&&y%31<25){nn++;if(a[i]>=248&&a[i+1]>=248&&a[i+2]>=248)white++}
+  if(y%31===1&&x%23>2&&x%23<14){tt++;if(a[i]<75)black++}
+ }
+ assert.ok(white/nn>.95,'paper whitening near text: '+white/nn);assert.ok(black/tt>.90,'dark text contrast: '+black/tt)
+}

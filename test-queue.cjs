@@ -86,5 +86,5 @@ console.log('PASS: PDF atomic success/rollback, confidence preservation, single 
   if(!image||String(new Uint8Array(await image.arrayBuffer()))!=='255,216,255,217')throw Error('invalid thumbnail '+name)
  }
  })()`,box);
- console.log('3.6.3: PDF and ZIP cover extraction passed');
+ console.log('3.6.4: PDF and ZIP cover extraction passed');
 })().catch(e=>{console.error(e);process.exitCode=1});

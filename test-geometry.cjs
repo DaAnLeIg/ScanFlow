@@ -112,7 +112,7 @@ assert.ok(crop361.status.manual);
 assert.throws(()=>G.process(render(W,H,shapes[0][1]),W,H,{max:640,corners:[...inner361].reverse()}));
 
 
-// 3.6.2: arbitrary rotation, unreliable edges, and missing margins.
+// 3.6.3: arbitrary rotation, unreliable edges, and missing margins.
 function sheet362(deg,offset=0,hand=false,twist=0){
  const n=440,a=new Uint8ClampedArray(n*n*4),rad=deg*Math.PI/180,c=Math.cos(rad),s=Math.sin(rad);
  for(let y=0;y<n;y++)for(let x=0;x<n;x++){
@@ -140,4 +140,7 @@ for(let y=58;y<=382;y++)for(let x=0;x<140;x++){
  const i=(y*440+x)*4;missing362[i]=missing362[i+1]=missing362[i+2]=230
 }
 assert.ok(G.detectRGBA(missing362,440,440).inferred);
-console.log('3.6.2: rotation, occlusion, off-frame margins and text-only warp passed');
+console.log('3.6.3: rotation, occlusion, off-frame margins and text-only warp passed');
+
+// White paper without alteration of saturated print.
+{const w=180,h=240,a=new Uint8ClampedArray(w*h*4);for(let i=0;i<a.length;i+=4)a.set([220,220,220,255],i);G.improve(a,w,h,'smart');assert.equal(a[(100*w+80)*4],255,'paper white');}

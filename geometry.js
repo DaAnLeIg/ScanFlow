@@ -1,4 +1,4 @@
-/* ScanFlow 3.6.2 — independent, local pixel geometry and document normalization.
+/* ScanFlow 3.6.3 — independent, local pixel geometry and document normalization.
    No OCR, generative reconstruction or network access. Pure raster functions
    work both in a Worker and in the Node regression tests. */
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;else root.ScanGeometry=api})(typeof self!=='undefined'?self:globalThis,function(){
@@ -461,6 +461,7 @@ function improve(data,w,h,kind='smart'){
    let delta=clamp(247-background,0,120)*Math.pow(relative,1.55)*coverage*colorProtect*inkProtect;
    delta-=Math.min(9,Math.max(0,(.68-relative)*18))*coverage*colorProtect*clamp(l/32,0,1);
    // Luminance changes only: do not clip a color channel and change its hue.
+   if(background>=175&&coverage>.78&&sat<=4&&l>=background-3&&l>=170)delta=255-high;
    delta=clamp(delta,-low,255-high);if(Math.abs(delta)>.4)for(let z=0;z<3;z++)data[i+z]=data[i+z]+delta
   }
  }

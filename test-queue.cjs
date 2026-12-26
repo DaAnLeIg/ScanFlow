@@ -24,7 +24,7 @@ console.log('PASS: PDF atomic success/rollback, confidence preservation, single 
 // 3.6.1 exercise the actual PDF index, page writer and reader; simulate
 // atomic commit/abort of the two IndexedDB stores.
 (async()=>{
- const sandbox=vm.createContext({console,Blob,queueMicrotask,document:{getElementById:()=>null},structuredClone});
+ const sandbox=vm.createContext({console,Blob,queueMicrotask,clearTimeout(){},document:{getElementById:()=>({classList:{toggle(){}},value:'',textContent:''})},structuredClone});
  vm.runInContext(code,sandbox);
  await vm.runInContext(`(async()=>{
   let records=new Map(),fail=false;
@@ -37,7 +37,7 @@ console.log('PASS: PDF atomic success/rollback, confidence preservation, single 
      if(fail)tx.onabort();else{records=staged;tx.oncomplete()}
     })));return tx
   }};
-  projectId='test361';shots=[];
+  projectId='test361';shots=[];uid=()=> 'next-project';
   const add=async n=>{let s={id:'id'+n,mode:'single'};shots.push(s);await storePage(s,{width:240,height:340},new Blob(['img-'+n+';']))};
   for(let i=1;i<=300;i++){
    if(i===173){
@@ -53,6 +53,17 @@ console.log('PASS: PDF atomic success/rollback, confidence preservation, single 
   await storePage(shots[0],{width:240,height:340},new Blob(['cropped first page']));
   data=await (await readDraft(true)).text();
   if(data.includes('img-1;')||!data.includes('cropped first page')||!data.includes('img-2;'))throw Error('manual update');
+  records.set('imagesid1',new Blob(['original']));
+  fail=true;try{await commitArchive('book.pdf')}catch{}fail=false;
+  if(shots.length!==300||!records.has('imagesid1'))throw Error('archive rollback');
+  const saved=await commitArchive('book.pdf');
+  const record=records.get('images'+saved.key);
+  if(!archiveRecord(record)||shots.length||records.has('imagesid1')||!records.has('imagesprocessed:id1:whole'))throw Error('archive release');
+  const actual=await readSavedExport(saved.key,record);
+  if(await actual.text()!==data)throw Error('archive byte equivalence');
+  dbGet=async(n,k)=>records.get(n+k);
+  await deleteSavedExport(saved.key);
+  if(records.has('images'+saved.key)||records.has('imagesprocessed:id1:whole'))throw Error('archive cleanup');
  })()`,sandbox);
  console.log('PASS: 3.6.1 checkpoint rollback at 173, 300 ordered PDF pages, xref and page replacement');
 })().catch(e=>{console.error(e);process.exitCode=1});
@@ -71,5 +82,5 @@ console.log('PASS: PDF atomic success/rollback, confidence preservation, single 
   if(!image||String(new Uint8Array(await image.arrayBuffer()))!=='255,216,255,217')throw Error('invalid thumbnail '+name)
  }
  })()`,box);
- console.log('3.6.2: PDF and ZIP cover extraction passed');
+ console.log('3.6.3: PDF and ZIP cover extraction passed');
 })().catch(e=>{console.error(e);process.exitCode=1});

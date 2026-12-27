@@ -86,5 +86,20 @@ console.log('PASS: PDF atomic success/rollback, confidence preservation, single 
   if(!image||String(new Uint8Array(await image.arrayBuffer()))!=='255,216,255,217')throw Error('invalid thumbnail '+name)
  }
  })()`,box);
- console.log('3.6.4: PDF and ZIP cover extraction passed');
+ console.log('3.6.5: PDF and ZIP cover extraction passed');
+})().catch(e=>{console.error(e);process.exitCode=1});
+
+// 3.6.5: local calendar date and 24-hour time; cross-project collisions.
+(async()=>{
+ const box=vm.createContext({console,Date,document:{},Blob,URL});
+ vm.runInContext(code,box);
+ await vm.runInContext(`(async()=>{
+  const d=new Date(2026,11,27,0,5);
+  if(timestampedName('Новый документ.pdf',d)!=='Новый документ_20261227_0005.pdf')throw Error('timestamp midnight');
+  if(fileTimestamp(new Date(2026,0,2,23,59))!=='20260102_2359')throw Error('timestamp padding');
+  localExportKeys=async()=>['export:old:Book_20261227_1800.pdf','export:other:book_20261227_1800 (1).pdf'];
+  dbGet=async()=>null;
+  if(await uniqueName('new','Book_20261227_1800.pdf')!=='Book_20261227_1800 (2).pdf')throw Error('duplicate name across projects')
+ })()`,box);
+ console.log('PASS: local timestamp and filename uniqueness across projects')
 })().catch(e=>{console.error(e);process.exitCode=1});

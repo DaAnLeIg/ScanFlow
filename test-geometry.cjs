@@ -162,3 +162,32 @@ console.log('3.6.4: rotation, occlusion, off-frame margins and text-only warp pa
  }
  assert.ok(white/nn>.95,'paper whitening near text: '+white/nn);assert.ok(black/tt>.90,'dark text contrast: '+black/tt)
 }
+
+// 3.7: a clipped corner becomes a frame-side segment; manual curves and masks.
+{
+ const q=[[-.2,.2],[.7,-.2],[.9,.8],[.1,.95]],p=G.clipPolygon(q);
+ assert.ok(p.length>4&&G.validPolygon(p));
+ assert.ok(p.every(v=>v.every(x=>x>=0&&x<=1)));
+ assert.ok(p.filter(x=>x[0]===0).length===2&&p.filter(x=>x[1]===0).length===2);
+ const quad=[[.1,.1],[.9,.1],[.9,.9],[.1,.9]],mids=[[.5,.16],[.86,.5],[.5,.85],[.14,.5]];
+ const manual={quad,mids},model=G.manualBoundaryModel(manual),map=G.mapFor(model);
+ assert.ok(model&&map);assert.deepStrictEqual(map(.5,0),mids[0]);
+ assert.ok(!G.manualBoundaryModel({quad,mids:[[.5,.99],mids[1],mids[2],mids[3]]}));
+ const source=new Uint8ClampedArray(300*400*4).fill(255);
+ const corrected=G.process(source,300,400,{manualBoundary:manual,enhance:'original',max:400});
+ assert.ok(corrected.status.manual&&corrected.status.edges);
+ const polygon={polygon:p,base:q};
+ assert.ok(G.manualBoundaryModel(polygon));
+ const clipped=G.process(source,300,400,{manualBoundary:polygon,enhance:'original',max:400});
+ assert.ok(clipped.status.manual&&clipped.status.partial&&clipped.status.visible.length===p.length);
+}
+{
+ const w=480,h=640,q=[[.21,.17],[.38,.22],[.86,.66],[.09,.69]];
+ const a=new Uint8ClampedArray(w*h*4);
+ for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+  const p=[x/(w-1),y/(h-1)],inside=q.every((v,i)=>{let z=q[(i+1)%4];return(z[0]-v[0])*(p[1]-v[1])-(z[1]-v[1])*(p[0]-v[0])>=0}),v=inside?228:45;a.set([v,v,v,255],(y*w+x)*4)
+ }
+ const gray=G.grayscale(a,w,h,480),model=G.segmentSheet(gray.g,gray.w,gray.h);
+ assert.ok(model&&model.segmented,'strong perspective segmentation fallback');
+ assert.ok(q.every(v=>model.quad.some(p=>Math.hypot(p[0]-v[0],p[1]-v[1])<.045)),'strong perspective corners');
+}

@@ -43,7 +43,101 @@ function homography(q){let [[x0,y0],[x1,y1],[x2,y2],[x3,y3]]=q,dx1=x1-x2,dx2=x3-
  if(Math.abs(det)<1e-10)return null;let g=(dx3*dy2-dx2*dy3)/det,h=(dx1*dy3-dx3*dy1)/det,a=x1-x0+g*x1,b=x3-x0+h*x3,d=y1-y0+g*y1,e=y3-y0+h*y3;if([1,1+g,1+h,1+g+h].some(z=>z<.14))return null;
  return(u,v)=>{let z=1+g*u+h*v;return[(a*u+b*v+x0)/z,(d*u+e*v+y0)/z]}
 }
-function mapFor(model){if(model.rotated){const inner=mapFor(model.rotated.model),t=model.rotated.transform;if(!inner)return null;return(u,v)=>{const turn=model.rotated.turn||0,[x,y]=turn===1?inner(1-v,u):turn===2?inner(1-u,1-v):turn===3?inner(v,1-u):inner(u,v);return [t.a*x+t.b*y+t.c,t.d*x+t.e*y+t.f]}}const base=homography(model.quad);if(!base)return null;const sides=model.sides;if(!sides||!model.curved)return base;
+
+function clipPolygon(points){
+ if(!Array.isArray(points)||points.length<3||points.some(p=>!Array.isArray(p)||p.length!==2||p.some(x=>!Number.isFinite(x))))return [];
+ let out=points.map(p=>p.slice());
+ for(const [axis,bound,sign] of [[0,0,1],[0,1,-1],[1,0,1],[1,1,-1]]){
+  const input=out;out=[];if(!input.length)break;
+  let p=input[input.length-1],inside=sign*(p[axis]-bound)>=0;
+  for(const q of input){
+   const next=sign*(q[axis]-bound)>=0;
+   if(next!==inside){const t=(bound-p[axis])/(q[axis]-p[axis]);let r=[p[0]+t*(q[0]-p[0]),p[1]+t*(q[1]-p[1])];r[axis]=bound;out.push(r)}
+   if(next)out.push(q.slice());p=q;inside=next
+  }
+ }
+ return out.filter((p,i)=>Math.hypot(p[0]-out[(i+out.length-1)%out.length][0],p[1]-out[(i+out.length-1)%out.length][1])>1e-7)
+}
+function polygonArea(p){return p.reduce((sum,q,i)=>{const r=p[(i+1)%p.length];return sum+q[0]*r[1]-q[1]*r[0]},0)/2}
+function validPolygon(p){
+ if(!Array.isArray(p)||p.length<3||p.length>12||p.some(q=>!Array.isArray(q)||q.length!==2||q.some(v=>!Number.isFinite(v)||v<0||v>1)))return false;
+ if(polygonArea(p)<.01)return false;
+ for(let i=0;i<p.length;i++){const q=p[i],r=p[(i+1)%p.length];if(distance(q,r)<.003)return false;
+  for(const t of p)if((r[0]-q[0])*(t[1]-q[1])-(r[1]-q[1])*(t[0]-q[0])<-.000001)return false}
+ return true
+}
+function manualCurveMap(q,mids){
+ const base=homography(q);if(!base||!Array.isArray(mids)||mids.length!==4||mids.some(p=>!Array.isArray(p)||p.length!==2||p.some(v=>!Number.isFinite(v)||v<0||v>1)))return null;
+ const uv=[[.5,0],[1,.5],[.5,1],[0,.5]],d=mids.map((p,i)=>{const v=base(...uv[i]);return[p[0]-v[0],p[1]-v[1]]});
+ const f=(u,v)=>{const p=base(u,v),weights=[4*u*(1-u)*(1-v),4*v*(1-v)*u,4*u*(1-u)*v,4*v*(1-v)*(1-u)];return p.map((z,i)=>z+weights.reduce((n,w,j)=>n+w*d[j][i],0))};
+ for(let y=0;y<=20;y++)for(let x=0;x<=20;x++){let u=x/20,v=y/20,p=f(u,v),r=f(u+.0001,v),s=f(u,v+.0001);if(p.some(z=>!Number.isFinite(z)||z<-.001||z>1.001)||((r[0]-p[0])*(s[1]-p[1])-(r[1]-p[1])*(s[0]-p[0]))<1e-11)return null}
+ return f
+}
+function inverseQuad(q){
+ if(!Array.isArray(q)||q.length!==4||q.some(p=>!Array.isArray(p)||p.length!==2||p.some(v=>!Number.isFinite(v))))return null;
+ const [[x0,y0],[x1,y1],[x2,y2],[x3,y3]]=q,dx1=x1-x2,dx2=x3-x2,dx3=x0-x1+x2-x3,dy1=y1-y2,dy2=y3-y2,dy3=y0-y1+y2-y3,det=dx1*dy2-dx2*dy1;
+ if(Math.abs(det)<1e-10)return null;
+ const g=(dx3*dy2-dx2*dy3)/det,h=(dx1*dy3-dx3*dy1)/det,a=x1-x0+g*x1,b=x3-x0+h*x3,d=y1-y0+g*y1,e=y3-y0+h*y3;
+ return(x,y)=>{let A=a-x*g,B=b-x*h,C=d-y*g,D=e-y*h,z=A*D-B*C;return Math.abs(z)<1e-10?[NaN,NaN]:[((x-x0)*D-B*(y-y0))/z,(A*(y-y0)-C*(x-x0))/z]}
+}
+function manualBoundaryModel(boundary){
+ if(!boundary)return null;
+ if(boundary.polygon){
+  const p=boundary.polygon;if(!validPolygon(p))return null;
+  let q=boundary.base,base=Array.isArray(q)&&q.length===4?homography(q):null,inv=base&&inverseQuad(q);
+  if(!inv){q=[[0,0],[1,0],[1,1],[0,1]];base=homography(q);inv=inverseQuad(q)}
+  const uv=p.map(q=>inv(...q));if(uv.some(p=>p.some(v=>!Number.isFinite(v)||Math.abs(v)>4)))return null;
+  const l=Math.min(...uv.map(p=>p[0])),r=Math.max(...uv.map(p=>p[0])),t=Math.min(...uv.map(p=>p[1])),b=Math.max(...uv.map(p=>p[1]));
+  const quad=[[l,t],[r,t],[r,b],[l,b]].map(p=>base(...p));
+  if(quad.some(p=>p.some(v=>!Number.isFinite(v)||Math.abs(v)>5))||!homography(quad))return null;
+  return {quad,curved:false,partial:true,polygon:p,manual:true}
+ }
+ const q=boundary.quad;
+ if(quadArea(q)<.01)return null;
+ if(boundary.mids&&!manualCurveMap(q,boundary.mids))return null;
+ return {quad:q,mids:boundary.mids,curved:!!boundary.mids,manual:true}
+}
+function visibleOutline(model){return model?.polygon||clipPolygon(outline(model)||[])}
+function polygonContains(p,x,y){for(let i=0;i<p.length;i++){const a=p[i],b=p[(i+1)%p.length];if((b[0]-a[0])*(y-a[1])-(b[1]-a[1])*(x-a[0])<-.000001)return false}return true}
+// Independent segmentation fallback for foreshortened and off-center sheets.
+// Fit a quadrilateral to the convex hull of a connected paper-like region.
+function segmentSheet(g,w,h){
+ if(Math.min(w,h)<70)return null;
+ const blurred=smooth(g,w,h),hist=new Uint32Array(256);
+ for(const x of blurred)hist[x]++;
+ let min=0,max=255;while(min<255&&!hist[min])min++;while(max>0&&!hist[max])max--;
+ if(max-min<26)return null;
+ const thresholds=[otsu(blurred),Math.round((min+max)/2),Math.round(min*.35+max*.65)];
+ const cross=(a,b,c)=>(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);
+ function hull(p){p.sort((a,b)=>a[0]-b[0]||a[1]-b[1]);let low=[],high=[];for(const q of p){while(low.length>1&&cross(low[low.length-2],low[low.length-1],q)<=0)low.pop();low.push(q)}for(let i=p.length-1;i>=0;i--){let q=p[i];while(high.length>1&&cross(high[high.length-2],high[high.length-1],q)<=0)high.pop();high.push(q)}return low.slice(0,-1).concat(high.slice(0,-1))}
+ let best=null;
+ for(const threshold of [...new Set(thresholds)])for(const polarity of [1,-1]){
+  const seen=new Uint8Array(w*h),queue=new Int32Array(w*h),on=i=>polarity>0?blurred[i]>threshold:blurred[i]<=threshold;
+  for(let i=0;i<seen.length;i++){
+   if(seen[i]||!on(i))continue;
+   let head=0,tail=1,minX=w,minY=h,maxX=0,maxY=0;queue[0]=i;seen[i]=1;
+   const loX=new Int32Array(h).fill(w),hiX=new Int32Array(h).fill(-1),loY=new Int32Array(w).fill(h),hiY=new Int32Array(w).fill(-1);
+   while(head<tail){let k=queue[head++],x=k%w,y=(k-x)/w;minX=Math.min(minX,x);minY=Math.min(minY,y);maxX=Math.max(maxX,x);maxY=Math.max(maxY,y);loX[y]=Math.min(loX[y],x);hiX[y]=Math.max(hiX[y],x);loY[x]=Math.min(loY[x],y);hiY[x]=Math.max(hiY[x],y);
+    for(const z of [x?k-1:-1,x<w-1?k+1:-1,y?k-w:-1,y<h-1?k+w:-1])if(z>=0&&!seen[z]&&on(z)){seen[z]=1;queue[tail++]=z}
+   }
+   if(tail<w*h*.055||tail>w*h*.91||minX<2||minY<2||maxX>w-3||maxY>h-3||maxX-minX<w*.13||maxY-minY<h*.13)continue;
+   let pts=[];for(let y=minY;y<=maxY;y++)if(hiX[y]>=0)pts.push([loX[y]/(w-1),y/(h-1)],[hiX[y]/(w-1),y/(h-1)]);
+   for(let x=minX;x<=maxX;x++)if(hiY[x]>=0)pts.push([x/(w-1),loY[x]/(h-1)],[x/(w-1),hiY[x]/(h-1)]);
+   const poly=hull(pts),area=polygonArea(poly);
+   if(poly.length<4||area<.065||tail/(w*h*area)<.55)continue;
+   const q=poly.map(p=>p.slice());
+   while(q.length>4){let at=0,m=Infinity;for(let j=0;j<q.length;j++){let v=Math.abs(cross(q[(j+q.length-1)%q.length],q[j],q[(j+1)%q.length]));if(v<m){m=v;at=j}}q.splice(at,1)}
+   const qa=quadArea(q);if(qa<.055||qa/area<.84)continue;
+   let turn=0,bestTop=-Infinity;for(let j=0;j<4;j++){const p=q[j],r=q[(j+1)%4],s=(r[0]-p[0])*w/Math.max(1,Math.hypot((r[0]-p[0])*w,(r[1]-p[1])*h));if(s>bestTop){turn=j;bestTop=s}}
+   const model={quad:q.slice(turn).concat(q.slice(0,turn)),area:qa,curved:false,polarity,segmented:true};
+   const edge=scoreEdges(blurred,w,h,model,polarity);if(!edge||edge.weakest<12)continue;
+   model.score=edge.weakest+edge.contrast*.35+qa*25;if(!best||model.score>best.score)best=model
+  }
+ }
+ return best
+}
+
+function mapFor(model){if(model.mids)return manualCurveMap(model.quad,model.mids);if(model.rotated){const inner=mapFor(model.rotated.model),t=model.rotated.transform;if(!inner)return null;return(u,v)=>{const turn=model.rotated.turn||0,[x,y]=turn===1?inner(1-v,u):turn===2?inner(1-u,1-v):turn===3?inner(v,1-u):inner(u,v);return [t.a*x+t.b*y+t.c,t.d*x+t.e*y+t.f]}}const base=homography(model.quad);if(!base)return null;const sides=model.sides;if(!sides||!model.curved)return base;
  // Projective mapping plus the deviations of the four measured curves from
  // their projective chords. Blends those deviations through the page.
  const dev=(side,t)=>{const v=side<2,q=side===0?base(0,t):side===1?base(1,t):side===2?base(t,0):base(t,1);return v?val(sides[side],q[1])-q[0]:val(sides[side],q[0])-q[1]};
@@ -368,6 +462,7 @@ function detectRGBA(data,w,h,fast=false){
  }
  if(model&&!fast&&!model.rotated&&!model.chromatic){const hi=grayscale(data,w,h,1050);let hough=model.hough;model=refine(hi.g,hi.w,hi.h,model);if(hough)model.hough=true}
  if(!model||model.area<.26){const alt=partialSheet(p.g,p.w,p.h);if(alt&&(!model||!alt.inferred&&alt.area>model.area*1.25))model=alt}
+ if(!model){model=segmentSheet(p.g,p.w,p.h)}
  return model
 }
 function sizeFor(model,w,h){const q=model.quad.map(([x,y])=>[x*w,y*h]);if(!model.curved)return [Math.max(1,Math.round((distance(q[0],q[1])+distance(q[3],q[2]))/2)),Math.max(1,Math.round((distance(q[0],q[3])+distance(q[1],q[2]))/2))];const map=mapFor(model);function length(horizontal,at){let prev=null,n=0;for(let i=0;i<=40;i++){let [x,y]=horizontal?map(i/40,at):map(at,i/40),point=[x*w,y*h];if(prev)n+=distance(prev,point);prev=point}return n}return [Math.round((length(true,0)+2*length(true,.5)+length(true,1))/4),Math.round((length(false,0)+2*length(false,.5)+length(false,1))/4)]}
@@ -484,10 +579,11 @@ function improve(data,w,h,kind='smart'){
 }
 function a4Layout(w,h,max=2600){let long=Math.round(max),short=Math.round(long*210/297),ow=w>h?long:short,oh=w>h?short:long,k=Math.min(ow/w,oh/h);return {w:ow,h:oh,scale:k,drawW:w*k,drawH:h*k,x:(ow-w*k)/2,y:(oh-h*k)/2}}
 function process(data,w,h,opts={}){
- const max=opts.max||2600,manual=Array.isArray(opts.corners)&&quadArea(opts.corners)>.01,model=opts.fullFrame?null:manual?{quad:opts.corners,curved:false}:detectRGBA(data,w,h)||textFrame(grayscale(data,w,h,480)),mapping=model&&mapFor(model);
+ const max=opts.max||2600,custom=opts.manualBoundary?manualBoundaryModel(opts.manualBoundary):null,manual=!!custom||Array.isArray(opts.corners)&&quadArea(opts.corners)>.01,model=opts.fullFrame?null:custom||(manual?{quad:opts.corners,curved:false}:detectRGBA(data,w,h)||textFrame(grayscale(data,w,h,480))),mapping=model&&mapFor(model);
+ if(opts.manualBoundary&&!custom)throw Error('Проверь ручной контур');
  if(opts.corners&&(!manual||!mapping))throw Error('Проверь ручные границы страницы');
- let width=w,height=h,pixels=data,status={partial:!!model?.partial,inferred:!!model?.inferred,textOnly:!!model?.textOnly,edges:!!mapping&&!model.textOnly,manual:!!manual&&!opts.fullFrame,fullFrame:!!opts.fullFrame,refined:!!model?.refined,hough:!!model?.hough,chromatic:!!model?.chromatic,rotated:!!model?.rotated,curvature:model?.curved&&!!mapping?'contour':'not-confirmed',textWarp:'not-confirmed',quad:mapping?model.quad:null,outline:mapping?outline(model):null};
- if(mapping){[width,height]=sizeFor(model,w,h);let k=Math.min(1,max/Math.max(width,height));width=Math.max(1,Math.round(width*k));height=Math.max(1,Math.round(height*k));pixels=resample(data,w,h,width,height,mapping)}
+ let width=w,height=h,pixels=data,status={partial:!!model?.partial,inferred:!!model?.inferred,textOnly:!!model?.textOnly,edges:!!mapping&&!model.textOnly,manual:!!manual&&!opts.fullFrame,fullFrame:!!opts.fullFrame,refined:!!model?.refined,hough:!!model?.hough,chromatic:!!model?.chromatic,rotated:!!model?.rotated,curvature:model?.curved&&!!mapping?'contour':'not-confirmed',textWarp:'not-confirmed',quad:mapping?model.quad:null,outline:mapping?outline(model):null,visible:mapping?visibleOutline(model):null,segmented:!!model?.segmented};
+ if(mapping){[width,height]=sizeFor(model,w,h);let k=Math.min(1,max/Math.max(width,height));width=Math.max(1,Math.round(width*k));height=Math.max(1,Math.round(height*k));pixels=resample(data,w,h,width,height,model.polygon?(u,v)=>{const p=mapping(u,v);return polygonContains(model.polygon,...p)?p:[-2,-2]}:mapping)}
  if(!opts.fullFrame&&width>100&&height>100){
  let p=grayscale(pixels,width,height,600);
  // A sheet can be photographed sideways. Measure the baselines after
@@ -507,6 +603,6 @@ function process(data,w,h,opts={}){
  improve(pixels,width,height,opts.enhance||'smart');
  return {data:pixels,w:width,h:height,status,layout:a4Layout(width,height,max)}
 }
-return{partialSheet,textAngle,grayscale,detect,houghModel,detectRGBA,mapFor,outline,quadArea,homography,resample,estimateWarp,warpOffset,improve,a4Layout,process};
+return{clipPolygon,visibleOutline,validPolygon,manualBoundaryModel,segmentSheet,partialSheet,textAngle,grayscale,detect,houghModel,detectRGBA,mapFor,outline,quadArea,homography,resample,estimateWarp,warpOffset,improve,a4Layout,process};
 });
 

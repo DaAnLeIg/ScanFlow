@@ -59,3 +59,5 @@
 @media(max-width:530px){.saved-file{display:grid;grid-template-columns:68px 1fr 1fr}.saved-file .scan-cover{grid-row:1/3}.saved-file-label{grid-column:2/4}.saved-file .btn{padding:8px 4px}}
 
 #draftShare[hidden]{display:none}#draftShare{margin:8px;white-space:normal}.saved-file .btn{white-space:normal}
+
+#previewCanvas.boundary-edit{touch-action:none;cursor:crosshair}#applyCorners{background:#087b68;color:white;border-color:#087b68;font-weight:700}.advanced-settings>summary{padding:15px 18px;color:var(--ink);font-size:14px;font-weight:650;cursor:pointer;border-bottom:1px solid var(--line)}#cameraDialog #cameraReview{white-space:normal;line-height:1.2}

@@ -76,6 +76,17 @@ console.log('PASS: PDF atomic success/rollback, confidence preservation, single 
   if(result.key!==saved.key||appendSession||shots.length)throw Error('append target');
   const appended=await readSavedExport(saved.key);
   if(await appended.text()!==draft)throw Error('append data mismatch');
+  const prior=records.get('images'+saved.key),jpegBefore=records.get('imagesprocessed:id1:whole');
+  fail=true;try{await rotateSavedPage(saved.key,0)}catch{}fail=false;
+  if(pageRotation(records.get('images'+saved.key).index.parts[0])!==0)throw Error('rotation rollback');
+  let rotated=await rotateSavedPage(saved.key,0);
+  if(pageRotation(rotated.index.parts[0])!==90||pageRotation(rotated.index.parts[1])!==0)throw Error('rotation scope');
+  if(records.get('imagesprocessed:id1:whole')!==jpegBefore)throw Error('JPEG changed');
+  const pdfRotated=await readSavedExport(saved.key);
+  if(!(await pdfRotated.text()).includes('/Rotate 90'))throw Error('rotation missing in exported PDF');
+  if(pagesFromArchive(rotated)[0].pdfPage.rotation!==90)throw Error('rotation lost on append');
+  for(let j=0;j<3;j++)rotated=await rotateSavedPage(saved.key,0);
+  if(pageRotation(rotated.index.parts[0])!==0)throw Error('full rotation');
   await deleteSavedExport(saved.key);
   if(records.has('images'+saved.key)||records.has('imagesprocessed:id1:whole')||records.has('imagesprocessed:id301:whole'))throw Error('archive cleanup');
  })()`,sandbox);
@@ -107,10 +118,10 @@ console.log('PASS: PDF atomic success/rollback, confidence preservation, single 
   if(!image||String(new Uint8Array(await image.arrayBuffer()))!=='255,216,255,217')throw Error('invalid thumbnail '+name)
  }
  })()`,box);
- console.log('3.7.2: PDF and ZIP cover extraction passed');
+ console.log('3.7.3: PDF and ZIP cover extraction passed');
 })().catch(e=>{console.error(e);process.exitCode=1});
 
-// 3.7.2: local calendar date and 24-hour time; cross-project collisions.
+// 3.7.3: local calendar date and 24-hour time; cross-project collisions.
 (async()=>{
  const box=vm.createContext({console,Date,document:{},Blob,URL});
  vm.runInContext(code,box);

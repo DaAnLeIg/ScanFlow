@@ -544,6 +544,48 @@ function warpOffset(m,u,v){let t=clamp((u-m.xs[0])/(m.xs[8]-m.xs[0])*8,0,8),i=Ma
 // reconstructing characters in the default color mode.
 // Estimate paper from local luminance quantiles, not isolated bright pixels.
 // Remove smooth color casts and paper texture; protect continuous image areas.
+
+function printedToneMask(lum,w,h,reference){
+ const k=Math.min(1,680/Math.max(w,h)),W=Math.max(1,Math.round(w*k)),H=Math.max(1,Math.round(h*k)),n=W*H;
+ if(W<40||H<40||reference<170)return null;
+ const g=new Uint8Array(n),stride=W+1,ii=new Float64Array(stride*(H+1));
+ for(let y=0;y<H;y++)for(let x=0;x<W;x++){
+  let a=Math.floor(x*w/W),b=Math.max(a+1,Math.floor((x+1)*w/W)),c=Math.floor(y*h/H),d=Math.max(c+1,Math.floor((y+1)*h/H)),sum=0,count=0;
+  for(let yy=c;yy<d;yy++)for(let xx=a;xx<b;xx++){sum+=lum[yy*w+xx];count++}
+  g[y*W+x]=Math.round(sum/count);let j=(y+1)*stride+x+1;ii[j]=g[y*W+x]+ii[j-1]+ii[j-stride]-ii[j-stride-1]
+ }
+ function mean(x,y,r){const l=Math.max(0,x-r),t=Math.max(0,y-r),R=Math.min(W,x+r+1),B=Math.min(H,y+r+1);return (ii[B*stride+R]-ii[t*stride+R]-ii[B*stride+l]+ii[t*stride+l])/((R-l)*(B-t))}
+ const active=new Uint8Array(n),seen=new Uint8Array(n),mask=new Uint8Array(n),queue=new Int32Array(n);
+ const cutoff=reference-24;
+ for(let y=0;y<H;y++)for(let x=0;x<W;x++)if(mean(x,y,2)<cutoff)active[y*W+x]=1;
+ for(let seed=0;seed<n;seed++){
+  if(!active[seed]||seen[seed])continue;let count=1,head=0,left=W,right=0,top=H,bottom=0;
+  queue[0]=seed;seen[seed]=1;
+  while(head<count){const i=queue[head++],x=i%W,y=(i-x)/W;left=Math.min(left,x);right=Math.max(right,x);top=Math.min(top,y);bottom=Math.max(bottom,y);
+   for(const j of [x?i-1:-1,x<W-1?i+1:-1,y?i-W:-1,y<H-1?i+W:-1])if(j>=0&&active[j]&&!seen[j]){seen[j]=1;queue[count++]=j}
+  }
+  const bw=right-left+1,bh=bottom-top+1,area=bw*bh;
+  if(bw<Math.max(9,W*.023)||bh<Math.max(9,H*.018)||count<Math.max(70,n*.00065)||count/area<.48||area>n*.42||left<4||top<4||right>W-5||bottom>H-5)continue;
+  // Require a compact component and at least two sustained transitions at its
+  // boundary. Soft, sheet-wide lighting gradients should not become graphics.
+  let edges=0;
+  for(const side of [0,1,2,3]){
+   let hits=0,total=0,len=side<2?bh:bw;
+   for(let v=3;v<len-3;v+=2){
+    let x=side===0?left:side===1?right:left+v,y=side===2?top:side===3?bottom:top+v;
+    let dx=side===0?1:side===1?-1:0,dy=side===2?1:side===3?-1:0;
+    let inside=mean(x+dx*2,y+dy*2,1),outside=mean(x-dx*4,y-dy*4,1);
+    total++;if(outside-inside>=18)hits++
+   }
+   if(total&&hits/total>.48)edges++
+  }
+  if(edges<2)continue;
+  // Bounded region protection includes light text/halftone holes inside a panel.
+  for(let y=top;y<=bottom;y++)mask.fill(1,y*W+left,y*W+right+1)
+ }
+ return {mask,w:W,h:H}
+}
+
 function normalizePaper(data,w,h){
  const clamp=(v,a,b)=>Math.max(a,Math.min(b,v)),tile=Math.max(24,Math.min(64,Math.round(Math.min(w,h)/15))),nx=clamp(Math.round(w/tile),5,42),ny=clamp(Math.round(h/tile),5,56),n=nx*ny;
  const bg=new Float32Array(n),noise=new Float32Array(n),cr=new Float32Array(n),cb=new Float32Array(n),protect=new Float32Array(n),lum=new Uint8Array(w*h);
@@ -573,13 +615,18 @@ function normalizePaper(data,w,h){
  for(let i=0;i<n;i++)if(dark[i]&&!connected[i])protect[i]=1;
  const base=protect.slice();for(let y=0;y<ny;y++)for(let x=0;x<nx;x++){let i=y*nx+x;if(base[i])continue;for(const k of [x?i-1:-1,x<nx-1?i+1:-1,y?i-nx:-1,y<ny-1?i+nx:-1])if(k>=0&&base[k]&&Math.abs(bg[k]-bg[i])<22&&Math.hypot(cr[k]-cr[i],cb[k]-cb[i])<10&&bg[i]<ref-20)protect[i]=1}
  function smoothGrid(a){const b=a.slice();for(let y=0;y<ny;y++)for(let x=0;x<nx;x++){let vals=[];for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++)vals.push(a[clamp(y+dy,0,ny-1)*nx+clamp(x+dx,0,nx-1)]);b[y*nx+x]=median(vals)}return b}
- const B=smoothGrid(bg),N=smoothGrid(noise);
+ const B=smoothGrid(bg),N=smoothGrid(noise),figures=printedToneMask(lum,w,h,ref);
+ // Background estimates in protected regions must not leak into adjacent paper.
+ const paperWeights=Float32Array.from(protect,p=>1-p),paperValues=Float32Array.from(B,(v,i)=>v*paperWeights[i]);
  const out=new Uint8Array(lum.length),weight=new Uint8Array(lum.length);
  const xs=Array.from({length:w},(_,x)=>{let u=clamp((x+.5)*nx/w-.5,0,nx-1),i=Math.floor(u);return[i,Math.min(nx-1,i+1),u-i]});
  for(let y=0;y<h;y++){let v=clamp((y+.5)*ny/h-.5,0,ny-1),j=Math.floor(v),j1=Math.min(ny-1,j+1),fy=v-j;
   for(let x=0;x<w;x++){let [i,i1,fx]=xs[x],a=j*nx+i,b=j*nx+i1,c=j1*nx+i,d=j1*nx+i1;
    const mix=q=>(q[a]*(1-fx)+q[b]*fx)*(1-fy)+(q[c]*(1-fx)+q[d]*fx)*fy;
-   let k=y*w+x,o=k*4,l=lum[k],paper=Math.max(105,mix(B)),threshold=mix(N),p=mix(protect),r=data[o]-data[o+1],bl=data[o+2]-data[o+1];
+   let k=y*w+x,o=k*4,l=lum[k],p=mix(protect),confidence=mix(paperWeights),paper=Math.max(105,confidence>.18?mix(paperValues)/confidence:mix(B)),threshold=mix(N),r=data[o]-data[o+1],bl=data[o+2]-data[o+1];
+   if(figures?.mask[Math.min(figures.h-1,Math.floor(y*figures.h/h))*figures.w+Math.min(figures.w-1,Math.floor(x*figures.w/w))])p=1;
+   // Do not blend the original gray paper into the neighboring white margins.
+   else if(confidence>.35&&l>=paper-6)p=0;
    const chroma=Math.hypot(r-mix(cr),bl-mix(cb));p=Math.max(p,clamp((chroma-17)/22,0,1));
    if(Math.max(data[o],data[o+1],data[o+2])-Math.min(data[o],data[o+1],data[o+2])>=55)p=1;
    if(paper<115)p=1;

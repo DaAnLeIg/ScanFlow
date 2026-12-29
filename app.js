@@ -104,7 +104,7 @@ function regions(s){return [{x:0,y:0,w:1,h:1,part:'whole'}]}
 async function geometryPixels(c,opts){
  const w=c.width,h=c.height,read=()=>c.getContext('2d',{willReadFrequently:true}).getImageData(0,0,w,h).data;
  if(typeof Worker==='function')try{
-  return await new Promise((resolve,reject)=>{let worker=new Worker('./geometry-worker.js?v=3.7.2'),timer,finish=(err,r)=>{clearTimeout(timer);worker.terminate();err?reject(err):resolve(r)};
+  return await new Promise((resolve,reject)=>{let worker=new Worker('./geometry-worker.js?v=3.7.3'),timer,finish=(err,r)=>{clearTimeout(timer);worker.terminate();err?reject(err):resolve(r)};
     timer=setTimeout(()=>finish(Error('Превышено время обработки')),90000);
     worker.onmessage=e=>finish(e.data.error?Error(e.data.error):null,e.data);
     worker.onerror=e=>finish(Error(e.message||'Ошибка рабочего потока'));
@@ -255,7 +255,7 @@ let contourWorker=null,contourTimer=null,contourGeneration=0;
 function stopContourPreview(){contourGeneration++;clearTimeout(contourTimer);contourWorker?.terminate();contourWorker=null;let cv=$('cameraOverlay');if(cv)cv.getContext('2d').clearRect(0,0,cv.width,cv.height)}
 function startContourPreview(){
  stopContourPreview();if(typeof Worker!=='function')return;let generation=contourGeneration,video=$('cameraVideo'),overlay=$('cameraOverlay'),label=$('cameraContourStatus');let sample=newCanvas(400,300);
- try{contourWorker=new Worker('./geometry-worker.js?v=3.7.2')}catch{return}let schedule=()=>{if(generation===contourGeneration&&cameraStream)contourTimer=setTimeout(tick,700)};
+ try{contourWorker=new Worker('./geometry-worker.js?v=3.7.3')}catch{return}let schedule=()=>{if(generation===contourGeneration&&cameraStream)contourTimer=setTimeout(tick,700)};
  let tick=()=>{if(!cameraStream||generation!==contourGeneration)return;if(capturePending||!video.videoWidth||resourceBlocked){schedule();return}let k=400/Math.max(video.videoWidth,video.videoHeight);sample.width=Math.max(1,Math.round(video.videoWidth*k));sample.height=Math.max(1,Math.round(video.videoHeight*k));let ctx=sample.getContext('2d',{willReadFrequently:true});ctx.drawImage(video,0,0,sample.width,sample.height);let data=ctx.getImageData(0,0,sample.width,sample.height).data;try{contourWorker.postMessage({id:generation,data,w:sample.width,h:sample.height,detectOnly:true},[data.buffer])}catch{schedule()}};
  contourWorker.onmessage=e=>{if(generation!==contourGeneration)return;let model=e.data.model,ctx=overlay.getContext('2d');overlay.width=sample.width;overlay.height=sample.height;if(model){let map=ScanGeometry.mapFor(model);if(map){ctx.strokeStyle='#fff';ctx.shadowColor='#111';ctx.shadowBlur=3;ctx.fillStyle=ctx.strokeStyle;ctx.lineWidth=1.6;ctx.beginPath();let path=ScanGeometry.visibleOutline(model);path.forEach(([x,y],i)=>i?ctx.lineTo(x*overlay.width,y*overlay.height):ctx.moveTo(x*overlay.width,y*overlay.height));ctx.closePath();ctx.stroke();for(let [x,y] of ScanGeometry.clipPolygon(model.quad)){ctx.beginPath();ctx.arc(x*overlay.width,y*overlay.height,2.6,0,Math.PI*2);ctx.fill()}}label.textContent=model.partial?'Часть поля за кадром · проверь текст':model.curved?'Изгиб страницы':'Контур документа'}else{label.textContent='Поиск границ и строк';label.classList.remove('found')}schedule()};
  contourWorker.onerror=()=>{label.textContent='Контур проверяется после снимка';stopContourPreview()};tick()
@@ -377,17 +377,19 @@ async function uniqueName(pid,name){
 // A PDF checkpoint is a sequence of ASCII PDF segments interleaved with
 // immutable JPEG records. Offsets count bytes. Only the small index and the
 // changed page need writing. No second full-size copy during capture.
+function normalizeRotation(v){return ((Math.round((Number(v)||0)/90)*90)%360+360)%360}
+function pageRotation(p){return normalizeRotation(p.rotation??Number(/\/Rotate\s+(-?\d+)/.exec(p.block||'')?.[1]||0))}
 function pdfIndex(list){
  const pages=list.filter(s=>s.pdfPage), parts=[], offsets=[0];let pos=0,block='';
  const add=str=>{block+=str;pos+=str.length},obj=(id,str)=>{offsets[id]=pos;add(id+' 0 obj\n'+str+'\nendobj\n')};
  add('%PDF-1.4\n');obj(1,'<< /Type /Catalog /Pages 2 0 R >>');
  obj(2,'<< /Type /Pages /Count '+pages.length+' /Kids ['+pages.map((_,i)=>(3+i*3)+' 0 R').join(' ')+'] >>');
  pages.forEach((s,i)=>{
-  const {w,h,size}=s.pdfPage,p=3+i*3,W=w>h?841.89:595.28,H=w>h?595.28:841.89,k=Math.min(W/w,H/h);
+  const {w,h,size}=s.pdfPage,rotation=normalizeRotation(s.pdfPage.rotation),p=3+i*3,W=w>h?841.89:595.28,H=w>h?595.28:841.89,k=Math.min(W/w,H/h);
   const cmd='q '+[w*k,0,0,h*k,(W-w*k)/2,(H-h*k)/2].map(x=>x.toFixed(4)).join(' ')+' cm /Im0 Do Q';
-  obj(p,'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 '+W+' '+H+'] /Resources << /XObject << /Im0 '+(p+1)+' 0 R >> >> /Contents '+(p+2)+' 0 R >>');
+  obj(p,'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 '+W+' '+H+']'+(rotation?' /Rotate '+rotation:'')+' /Resources << /XObject << /Im0 '+(p+1)+' 0 R >> >> /Contents '+(p+2)+' 0 R >>');
   offsets[p+1]=pos;add((p+1)+' 0 obj\n<< /Type /XObject /Subtype /Image /Width '+w+' /Height '+h+' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length '+size+' >>\nstream\n');
-  parts.push({block,key:s.archivePageKey||processedKey(s,regions(s)[0]),size});block='';pos+=size;
+  parts.push({block,key:s.archivePageKey||processedKey(s,regions(s)[0]),size,rotation});block='';pos+=size;
   add('\nendstream\nendobj\n');obj(p+2,'<< /Length '+cmd.length+' >>\nstream\n'+cmd+'\nendstream');
  });
  const xref=pos;
@@ -560,7 +562,7 @@ function pagesFromArchive(record){
  return record.index.parts.map(p=>{
   const w=Number(/\/Width (\d+)/.exec(p.block)?.[1]),h=Number(/\/Height (\d+)/.exec(p.block)?.[1]);
   if(!w||!h||!p.size||typeof p.key!=='string')throw Error('Некорректный индекс PDF');
-  return {id:p.key,archivePageKey:p.key,pdfPage:{w,h,size:p.size}}
+  return {id:p.key,archivePageKey:p.key,pdfPage:{w,h,size:p.size,rotation:pageRotation(p)}}
  })
 }
 
@@ -667,9 +669,9 @@ async function firstRaster(blob,name){
  }
  return /^image\//.test(blob.type)?blob:null
 }
-async function coverCanvas(image,max){
+async function coverCanvas(image,max,rotation=0){
  const bitmap=await loadImage(image);
- return drawScaled(bitmap,max)
+ return drawScaled(bitmap,max,rotation)
 }
 async function firstScanPreview(){
  const s=shots[0];if(!s)return null;
@@ -709,10 +711,10 @@ async function filePage(blob,name,key,max){
  async function savedPageSource(record,key){
   if(archiveRecord(record)){
    const parts=record.index.parts;
-   return {count:parts.length,read:async n=>{const p=parts[n];if(!p)throw Error('Номер страницы вне диапазона');const b=await dbGet('images',p.key);if(!b||b.size!==p.size)throw Error('Страница отсутствует');return b}}
+   return {count:parts.length,rotation:n=>pageRotation(parts[n]),read:async n=>{const p=parts[n];if(!p)throw Error('Номер страницы вне диапазона');const b=await dbGet('images',p.key);if(!b||b.size!==p.size)throw Error('Страница отсутствует');return b}}
   }
-  const {images}=await legacyArchive(record,key);
-  return {count:images.length,read:async n=>{if(!images[n])throw Error('Номер страницы вне диапазона');return images[n][1]}}
+  const legacy=await legacyArchive(record,key),{images}=legacy;
+  return {count:images.length,rotation:n=>pageRotation(legacy.record.index.parts[n]),read:async n=>{if(!images[n])throw Error('Номер страницы вне диапазона');return images[n][1]}}
  }
  let viewerRun=0,viewerState=null;
  function releaseViewerCanvas(){const body=$('firstPageBody');for(const c of body.querySelectorAll('canvas'))c.width=c.height=1;body.replaceChildren()}
@@ -725,6 +727,8 @@ async function filePage(blob,name,key,max){
   $('viewerPrev').disabled=!n||p<=0;$('viewerNext').disabled=!n||p>=n-1;
   $('viewerZoomOut').disabled=!n||state.zoom<=1;$('viewerZoomIn').disabled=!n||state.zoom>=3;
   $('viewerZoomReset').textContent=Math.round((state?.zoom||1)*100)+'%';
+  const rot=$('viewerRotate');if(rot)rot.disabled=!n||!!state?.saving||appendSession?.key===state?.key;
+  if(state?.saving){$('viewerPrev').disabled=$('viewerNext').disabled=$('viewerPage').disabled=true}else $('viewerPage').disabled=false;
  }
  function viewerLayout(reset=false){
   const s=viewerState,body=$('firstPageBody'),c=body.querySelector('canvas');
@@ -736,12 +740,12 @@ async function filePage(blob,name,key,max){
   viewerControls(s)
  }
  async function viewerPage(n){
-  const s=viewerState;if(!s||!s.count)return;
+  const s=viewerState;if(!s||!s.count||s.saving)return;
   s.page=Math.max(0,Math.min(s.count-1,Math.trunc(n)||0));const token=++viewerRun;
   viewerControls(s);releaseViewerCanvas();$('viewerMessage').textContent='Открываю страницу…';
   try{
    const blob=await s.read(s.page);if(token!==viewerRun||viewerState!==s)return;
-   const canvas=await coverCanvas(blob,3508);
+   const canvas=await coverCanvas(blob,3508,s.rotation?.(s.page)||0);
    if(token!==viewerRun||viewerState!==s){canvas.width=canvas.height=1;return}
    $('firstPageBody').append(canvas);$('viewerMessage').textContent='';viewerLayout(true)
   }catch(e){if(token===viewerRun)$('viewerMessage').textContent=e.message||'Не удалось открыть страницу'}
@@ -755,10 +759,44 @@ async function filePage(blob,name,key,max){
  async function openSavedPDF(record,name,key){
   setupViewer(name);const token=viewerRun;$('viewerMessage').textContent='Открываю документ…';
   try{const source=await savedPageSource(record,key);if(token!==viewerRun||!$('firstPageDialog').open)return;
-   if(!source.count)throw Error('Документ пуст');viewerState={...source,page:0,zoom:1};await viewerPage(0)
+   if(!source.count)throw Error('Документ пуст');viewerState={...source,key,page:0,zoom:1,saving:false};await viewerPage(0)
   }catch(e){if(token===viewerRun)$('viewerMessage').textContent=e.message||'Не удалось открыть PDF'}
  }
+ 
+ // Rebuild the page index only; JPEG records remain bit-identical.
+ async function rotateSavedPage(key,n){
+  if(appendSession?.key===key)throw Error('Сначала заверши продолжение документа.');
+  let item=await dbGet('images',key),legacy=null;
+  if(!item)throw Error('Документ отсутствует.');
+  if(!archiveRecord(item)){legacy=await legacyArchive(item,key);item=legacy.record}
+  const pages=pagesFromArchive(item);
+  if(!Number.isInteger(n)||n<0||n>=pages.length)throw Error('Номер страницы вне диапазона');
+  pages[n].pdfPage.rotation=normalizeRotation(pages[n].pdfPage.rotation+90);
+  const index=pdfIndex(pages);index.pid=item.index.pid;
+  const record={...item,index,size:index.size},metadata=await dbGet('meta','file:'+key);
+  await new Promise((resolve,reject)=>{
+   const tx=db.transaction(['images','meta'],'readwrite'),i=tx.objectStore('images'),m=tx.objectStore('meta');
+   tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error||Error('Поворот не сохранён'));
+   if(legacy)for(const [k,b] of legacy.images)i.put(b,k);
+   i.put(record,key);m.put({...metadata,name:exportName(key),size:index.size},'file:'+key)
+  });
+  return record
+ }
+ async function rotateViewerPage(){
+  const s=viewerState;if(!s||s.saving||busy||cloudPending)return;
+  s.saving=true;viewerControls(s);$('viewerMessage').textContent='Сохраняю поворот…';
+  try{
+   const record=await rotateSavedPage(s.key,s.page),source=await savedPageSource(record,s.key);
+   if(viewerState===s){Object.assign(s,source);s.saving=false;await viewerPage(s.page);$('viewerMessage').textContent='Поворот сохранён'}
+   // Replace stale row closures and rotated first-page cover.
+   await renderFiles()
+  }catch(e){if(viewerState===s){s.saving=false;viewerControls(s);$('viewerMessage').textContent=e.message||'Поворот не сохранён'}}
+ }
  function bindDocumentViewer(){
+  $('viewerRotate').onclick=rotateViewerPage;
+  $('firstPageDialog').addEventListener('cancel',e=>{if(viewerState?.saving)e.preventDefault()});
+  $('firstPageDialog').querySelector('form').addEventListener('submit',e=>{if(viewerState?.saving)e.preventDefault()});
+
   $('viewerPrev').onclick=()=>viewerPage(viewerState.page-1);
   $('viewerNext').onclick=()=>viewerPage(viewerState.page+1);
   $('viewerPage').onchange=e=>{if(viewerState)viewerPage(Number(e.target.value)-1)};
@@ -812,7 +850,7 @@ async function renderFiles(){
   const open=/\.pdf$/i.test(name)?()=>openSavedPDF(blob,name,key):null;
   const view=make('button');view.className='btn primary';view.textContent='Открыть';view.onclick=()=>open?open():cover.click();
   row.append(cover,label,view,download,cloud,del);root.append(row);
-  prepareCover(cover,max=>archiveRecord(blob)?dbGet('images',blob.index.parts[0].key).then(b=>coverCanvas(b,max)):filePage(blob,name,key,max),name,open)
+  prepareCover(cover,max=>archiveRecord(blob)?dbGet('images',blob.index.parts[0].key).then(b=>coverCanvas(b,max,pageRotation(blob.index.parts[0]))):filePage(blob,name,key,max),name,open)
  }
 }
 
@@ -899,7 +937,7 @@ async function extendBatch(){if(batchLimit!==BASE_LIMIT||shots.length<BASE_LIMIT
 async function replaceShot(id,f){let i=shots.findIndex(s=>s.id===id),old=shots[i];if(!old||old.state==='processing'||adding||capturePending||busy)return;if(!await checkSpace(f.size*2+4*MB))return;adding=true;let newId=uid(),c;try{c=drawScaled(await loadImage(f),300);await dbPut('images',newId,f);let fresh={...old,pdfPage:null,id:newId,name:f.name||old.name,size:f.size,type:f.type||'image/jpeg',thumb:c.toDataURL('image/jpeg',.7),rotation:0,savedCorners:null,corners:null,manualBoundary:null,savedBoundary:null,fullFrame:false,geometry:null,edgeUncertain:false,results:[],imageVersion:0,ocrGeometry:0,ocrState:null,state:'queued',error:''};shots[i]=fresh;try{await saveCheckpoint()}catch(e){shots[i]=old;await dbDelete('images',newId).catch(()=>{});throw e}selected=newId;activeResult=null;await dbDelete('images',id).catch(()=>{});await deleteProcessed(old);if(cloudProvider==='gdrive'&&driveMode==='api')enqueueCloud(fresh);toast('Снимок заменён без изменения номера.')}catch(e){resourceNotice('Пересъёмка не сохранена: '+e.message)}finally{if(c)c.width=c.height=1;adding=false;renderAll();pump()}}
 const RETRY_MS=60000, MAX_RETRIES=3;
 async function retryDrive(fn,wait=ms=>new Promise(r=>setTimeout(r,ms))){let last;for(let i=0;i<=MAX_RETRIES;i++){try{return await fn()}catch(e){last=e;if(i<MAX_RETRIES){$('cloudStatus').textContent='Локальная копия сохранена. Повтор '+(i+1)+'/'+MAX_RETRIES+' через 60 секунд.';await wait(RETRY_MS)}}}throw last}
-const APP_VERSION='3.7.2';
+const APP_VERSION='3.7.3';
 function compareVersions(a,b){const av=String(a).split('.').map(Number),bv=String(b).split('.').map(Number);for(let i=0;i<Math.max(av.length,bv.length);i++){let diff=(av[i]||0)-(bv[i]||0);if(diff)return Math.sign(diff)}return 0}
 async function latestRelease(){const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),10000);try{const r=await fetch('./release.json',{cache:'no-store',signal:controller.signal});if(!r.ok)throw Error('Сервер обновлений недоступен');const v=(await r.json()).version;if(typeof v!=='string'||!/^\d+\.\d+(?:\.\d+)?$/.test(v))throw Error('Не удалось проверить номер версии');return v}finally{clearTimeout(timer)}}
 let lastReleaseCheck=0;

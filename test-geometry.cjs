@@ -202,3 +202,18 @@ console.log('3.6.4: rotation, occlusion, off-frame margins and text-only warp pa
  assert.equal(G.metricAspect({quad:q,partial:true},w,h),null);
  assert.equal(G.metricAspect({quad:q,curved:true},w,h),null);
 }
+
+// Gray halftone panel with light lettering: protect panel as a region.
+{
+ const w=480,h=640,a=new Uint8ClampedArray(w*h*4);
+ for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+  let v=218;
+  if(x>=105&&x<375&&y>=205&&y<345)v=158+((x+y)%2)*18;
+  if(x>=160&&x<320&&y>=270&&y<277)v=224;
+  const i=(y*w+x)*4;a.set([v,v,v,255],i)
+ }
+ const raw=a.slice();G.improve(a,w,h,'smart');
+ for(const [x,y] of [[150,230],[240,250],[240,273],[330,320]])assert.ok(Math.abs(a[(y*w+x)*4]-raw[(y*w+x)*4])<=4,'preserve halftone/light print');
+ assert.ok(a[(190*w+240)*4]>=248,'white margin above panel');
+ assert.ok(a[(360*w+240)*4]>=248,'white margin below panel')
+}

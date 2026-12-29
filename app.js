@@ -423,18 +423,18 @@ function storePage(s,c,jpeg){
 }
 let coverId='';
 function displayDraft(){
- const cover=$('draftCover'),first=shots.find(s=>s.pdfPage);
+ const cover=$('draftCover'),first=combinedPages().find(s=>s.pdfPage);
  if(cover&&typeof document.createElement==='function'){
   cover.hidden=!first;
   const id=first?.id||'';
   if(id!==coverId||first&&first.pdfPage!==cover.record){
    coverId=id;cover.record=first?.pdfPage;cover.replaceChildren();
-   if(first){const b=document.createElement('button');cover.append(b);prepareCover(b,async max=>coverCanvas(await dbGet('images',processedKey(first,regions(first)[0])),max),'Автосохранение PDF')}
+   if(first){const b=document.createElement('button');cover.append(b);prepareCover(b,async max=>coverCanvas(await dbGet('images',first.archivePageKey||processedKey(first,regions(first)[0])),max),'Автосохранение PDF')}
   }
  }
 
  const el=$('draftPDF');if(!el)return;
- const count=shots.filter(s=>s.pdfPage).length;
+ const count=combinedPages().filter(s=>s.pdfPage).length;
  el.hidden=!count;el.disabled=!!cornerEdit||busy;const share=$('draftShare');if(share){share.hidden=!count;share.disabled=el.disabled}
  el.textContent='Скачать PDF · автосохранение';
 }
@@ -563,15 +563,54 @@ function pagesFromArchive(record){
   return {id:p.key,archivePageKey:p.key,pdfPage:{w,h,size:p.size}}
  })
 }
+
+// Older ScanFlow PDFs have one JPEG stream per A4 page.
+// Convert original byte segments into a page archive without re-encoding.
+async function legacyArchive(blob,key){
+ if(!blob||typeof blob.slice!=='function'||blob.size<64)throw Error('Неподдерживаемый формат PDF.');
+ const header=await blob.slice(0,65536).text();
+ const count=Number(/\/Type \/Pages \/Count (\d+) \/Kids \[/.exec(header)?.[1]);
+ if(!header.startsWith('%PDF-1.4\n')||!Number.isInteger(count)||count<1||count>10000)throw Error('Продолжение поддерживается для PDF, созданных ScanFlow.');
+ let pos=0,parts=[],images=[];
+ const ascii=s=>{if(/[^\x00-\x7f]/.test(s))throw Error('Неподдерживаемая структура PDF');return s};
+ const decoder=new TextDecoder('latin1'),prefixKey='legacy-page:'+uid()+':';
+ for(let i=0;i<count;i++){
+  const bytes=await blob.slice(pos,pos+65536).arrayBuffer(),s=decoder.decode(bytes);
+  const match=/(\d+) 0 obj\n<< \/Type \/XObject \/Subtype \/Image \/Width (\d+) \/Height (\d+) \/ColorSpace \/DeviceRGB \/BitsPerComponent 8 \/Filter \/DCTDecode \/Length (\d+) >>\nstream\n/.exec(s);
+  if(!match||Number(match[1])!==4+i*3)throw Error('Не удалось подтвердить структуру страницы PDF.');
+  const prefix=ascii(s.slice(0,match.index+match[0].length)),start=pos+prefix.length,size=Number(match[4]);
+  if(!Number(match[2])||!Number(match[3])||size<4||start+size>blob.size)throw Error('Некорректная страница PDF.');
+  const jpeg=blob.slice(start,start+size,'image/jpeg'),sig=new Uint8Array(await jpeg.slice(0,2).arrayBuffer());
+  if(sig[0]!==255||sig[1]!==216)throw Error('Страница не является JPEG.');
+  const pageKey=prefixKey+i;
+  parts.push({block:prefix,key:pageKey,size});images.push([pageKey,jpeg]);pos=start+size
+ }
+ if(blob.size-pos>1024*1024)throw Error('Неподдерживаемая структура PDF.');
+ const tail=ascii(await blob.slice(pos).text());
+ if(!tail.includes('xref\n')||!tail.trimEnd().endsWith('%%EOF'))throw Error('Не удалось проверить конец PDF.');
+ return {record:{kind:'scanflow-pdf-v1',size:blob.size,index:{parts,tail,size:blob.size,pid:key.split(':')[1]}},images}
+}
+
 async function beginAppend(key){
  if(busy||adding||running.size||capturePending||cloudPending||cameraStream)return toast('Сначала заверши текущую операцию.');
  if(shots.length||appendSession&&appendSession.key!==key)return toast('Сначала сохрани или очисти текущий пакет.');
  if(appendSession?.key===key){switchTab('capture');return cameraStart()}
  busy=true;const oldName=projectName;
  try{
-  const record=await dbGet('images',key),pages=pagesFromArchive(record);
+  let record=await dbGet('images',key),conversion=null;
+  if(!archiveRecord(record)){conversion=await legacyArchive(record,key);record=conversion.record}
+  const pages=pagesFromArchive(record);
   appendSession={key,pages};projectName=exportName(key).replace(/\.pdf$/i,'');
-  await saveCheckpoint();$('projectName').value=projectName;
+  if(conversion){
+   const index=pdfIndex(combinedPages());
+   await new Promise((resolve,reject)=>{
+    const tx=db.transaction(['meta','images'],'readwrite'),i=tx.objectStore('images'),m=tx.objectStore('meta');
+    tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error||Error('Преобразование PDF прервано'));
+    for(const [k,b] of conversion.images)i.put(b,k);
+    i.put(record,key);m.put(meta(),'project');m.put(index,'draft')
+   })
+  }else await saveCheckpoint();
+  $('projectName').value=projectName;
  }catch(e){appendSession=null;projectName=oldName;toast(e.message,true);return}
  finally{busy=false;renderMeta()}
  switchTab('capture');await cameraStart()

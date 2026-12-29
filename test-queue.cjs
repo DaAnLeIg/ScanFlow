@@ -90,6 +90,10 @@ console.log('PASS: PDF atomic success/rollback, confidence preservation, single 
  const jpeg=new Blob([new Uint8Array([255,216,255,217])]);
  const list=Array.from({length:300},(_,i)=>({id:String(i),pdfPage:{w:240,h:340,size:jpeg.size}}));
  const index=pdfIndex(list),pdf=new Blob([...index.parts.flatMap(p=>[p.block,jpeg]),index.tail]);
+ const legacy=await legacyArchive(pdf,'export:old:legacy.pdf');
+ if(legacy.record.index.parts.length!==300)throw Error('legacy page count');
+ const restored=new Blob([...legacy.record.index.parts.flatMap((p,i)=>[p.block,legacy.images[i][1]]),legacy.record.index.tail]);
+ if(String(new Uint8Array(await restored.arrayBuffer()))!==String(new Uint8Array(await pdf.arrayBuffer())))throw Error('legacy byte equivalence');
  const zip=await zipFiles([['page-0001.jpg',jpeg]]);
  for(const [data,name] of [[pdf,'a.pdf'],[zip,'a.zip']]){
   let image=await firstRaster(data,name);

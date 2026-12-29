@@ -87,17 +87,28 @@ console.log('PASS: PDF atomic success/rollback, confidence preservation, single 
   if(pagesFromArchive(rotated)[0].pdfPage.rotation!==90)throw Error('rotation lost on append');
   for(let j=0;j<3;j++)rotated=await rotateSavedPage(saved.key,0);
   if(pageRotation(rotated.index.parts[0])!==0)throw Error('full rotation');
-  let edited=await editSavedPage(saved.key,0,'delete');
-  if(edited.record.index.parts.length!==300||edited.record.index.parts[0].key!=='processed:id2:whole'||!edited.record.undo||!records.has('imagesprocessed:id1:whole'))throw Error('delete page');
-  fail=true;try{await editSavedPage(saved.key,0,'undo')}catch{}fail=false;
-  if(records.get('images'+saved.key).index.parts.length!==300)throw Error('undo rollback');
-  edited=await editSavedPage(saved.key,0,'undo');
-  if(edited.record.index.parts.length!==301||edited.record.index.parts[0].key!=='processed:id1:whole'||edited.record.undo)throw Error('restore deleted page');
-  await rotateSavedPage(saved.key,4);edited=await editSavedPage(saved.key,4,'undo');
+  let edited=await editSavedPage(saved.key,0,'delete'),sessionUndo=edited.undo;
+  if(edited.record.index.parts.length!==300||edited.record.index.parts[0].key!=='processed:id2:whole'||!sessionUndo||edited.record.undo||records.has('imagesprocessed:id1:whole'))throw Error('session-only delete');
+  fail=true;try{await editSavedPage(saved.key,0,'undo',sessionUndo)}catch{}fail=false;
+  if(records.get('images'+saved.key).index.parts.length!==300||records.has('imagesprocessed:id1:whole'))throw Error('undo rollback');
+  edited=await editSavedPage(saved.key,0,'undo',sessionUndo);
+  if(edited.record.index.parts.length!==301||edited.record.index.parts[0].key!=='processed:id1:whole'||edited.undo||edited.record.undo||records.get('imagesprocessed:id1:whole')!==jpegBefore)throw Error('restore deleted page');
+  edited=await editSavedPage(saved.key,4,'rotate');sessionUndo=edited.undo;
+  edited=await editSavedPage(saved.key,4,'undo',sessionUndo);
   if(pageRotation(edited.record.index.parts[4])!==0)throw Error('undo rotation');
-  await editSavedPage(saved.key,0,'delete');
+  // Simulate closing the viewer and opening it again, without the memory snapshot.
+  edited=await editSavedPage(saved.key,0,'delete');sessionUndo=null;
+  let refused=false;try{await editSavedPage(saved.key,0,'undo')}catch{refused=true}
+  const reopened=await savedPageSource(records.get('images'+saved.key),saved.key);
+  if(!refused||reopened.count!==300||reopened.canUndo||records.has('imagesprocessed:id1:whole'))throw Error('undo survives close');
+  // 3.7.4 old stored history is removed without losing current document pages.
+  const migrated=records.get('images'+saved.key);
+  records.set('imagesobsolete-page',new Blob(['old history']));
+  migrated.undo={index:{parts:[...migrated.index.parts,{key:'obsolete-page'}]}};
+  const clean=await discardStoredUndo(saved.key,migrated);
+  if(clean.undo||records.has('imagesobsolete-page')||!records.has('imagesprocessed:id2:whole'))throw Error('old history migration');
   await rotateSavedPage(saved.key,0);
-  if(records.has('imagesprocessed:id1:whole'))throw Error('obsolete undo page not reclaimed');
+  if(records.has('imagesprocessed:id1:whole'))throw Error('obsolete page not reclaimed');
   await deleteSavedExport(saved.key);
   if(records.has('images'+saved.key)||records.has('imagesprocessed:id1:whole')||records.has('imagesprocessed:id301:whole'))throw Error('archive cleanup');
  })()`,sandbox);
@@ -129,10 +140,10 @@ console.log('PASS: PDF atomic success/rollback, confidence preservation, single 
   if(!image||String(new Uint8Array(await image.arrayBuffer()))!=='255,216,255,217')throw Error('invalid thumbnail '+name)
  }
  })()`,box);
- console.log('3.7.4: PDF and ZIP cover extraction passed');
+ console.log('3.7.5: PDF and ZIP cover extraction passed');
 })().catch(e=>{console.error(e);process.exitCode=1});
 
-// 3.7.4: local calendar date and 24-hour time; cross-project collisions.
+// 3.7.5: local calendar date and 24-hour time; cross-project collisions.
 (async()=>{
  const box=vm.createContext({console,Date,document:{},Blob,URL});
  vm.runInContext(code,box);

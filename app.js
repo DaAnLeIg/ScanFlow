@@ -104,7 +104,7 @@ function regions(s){return [{x:0,y:0,w:1,h:1,part:'whole'}]}
 async function geometryPixels(c,opts){
  const w=c.width,h=c.height,read=()=>c.getContext('2d',{willReadFrequently:true}).getImageData(0,0,w,h).data;
  if(typeof Worker==='function')try{
-  return await new Promise((resolve,reject)=>{let worker=new Worker('./geometry-worker.js?v=3.7.4'),timer,finish=(err,r)=>{clearTimeout(timer);worker.terminate();err?reject(err):resolve(r)};
+  return await new Promise((resolve,reject)=>{let worker=new Worker('./geometry-worker.js?v=3.7.5'),timer,finish=(err,r)=>{clearTimeout(timer);worker.terminate();err?reject(err):resolve(r)};
     timer=setTimeout(()=>finish(Error('Превышено время обработки')),90000);
     worker.onmessage=e=>finish(e.data.error?Error(e.data.error):null,e.data);
     worker.onerror=e=>finish(Error(e.message||'Ошибка рабочего потока'));
@@ -306,7 +306,7 @@ let contourWorker=null,contourTimer=null,contourGeneration=0;
 function stopContourPreview(){contourGeneration++;clearTimeout(contourTimer);contourWorker?.terminate();contourWorker=null;let cv=$('cameraOverlay');if(cv)cv.getContext('2d').clearRect(0,0,cv.width,cv.height)}
 function startContourPreview(){
  stopContourPreview();if(typeof Worker!=='function')return;let generation=contourGeneration,video=$('cameraVideo'),overlay=$('cameraOverlay'),label=$('cameraContourStatus');let sample=newCanvas(400,300);
- try{contourWorker=new Worker('./geometry-worker.js?v=3.7.4')}catch{return}let schedule=()=>{if(generation===contourGeneration&&cameraStream)contourTimer=setTimeout(tick,700)};
+ try{contourWorker=new Worker('./geometry-worker.js?v=3.7.5')}catch{return}let schedule=()=>{if(generation===contourGeneration&&cameraStream)contourTimer=setTimeout(tick,700)};
  let tick=()=>{if(!cameraStream||generation!==contourGeneration)return;if(capturePending||!video.videoWidth||resourceBlocked){schedule();return}let k=400/Math.max(video.videoWidth,video.videoHeight);sample.width=Math.max(1,Math.round(video.videoWidth*k));sample.height=Math.max(1,Math.round(video.videoHeight*k));let ctx=sample.getContext('2d',{willReadFrequently:true});ctx.drawImage(video,0,0,sample.width,sample.height);let data=ctx.getImageData(0,0,sample.width,sample.height).data;try{contourWorker.postMessage({id:generation,data,w:sample.width,h:sample.height,detectOnly:true},[data.buffer])}catch{schedule()}};
  contourWorker.onmessage=e=>{if(generation!==contourGeneration)return;let model=e.data.model,ctx=overlay.getContext('2d');overlay.width=sample.width;overlay.height=sample.height;if(model){let map=ScanGeometry.mapFor(model);if(map){ctx.strokeStyle='#fff';ctx.shadowColor='#111';ctx.shadowBlur=3;ctx.fillStyle=ctx.strokeStyle;ctx.lineWidth=1.6;ctx.beginPath();let path=ScanGeometry.visibleOutline(model);path.forEach(([x,y],i)=>i?ctx.lineTo(x*overlay.width,y*overlay.height):ctx.moveTo(x*overlay.width,y*overlay.height));ctx.closePath();ctx.stroke();for(let [x,y] of ScanGeometry.clipPolygon(model.quad)){ctx.beginPath();ctx.arc(x*overlay.width,y*overlay.height,2.6,0,Math.PI*2);ctx.fill()}}label.textContent=model.partial?'Часть поля за кадром · проверь текст':model.curved?'Изгиб страницы':'Контур документа'}else{label.textContent='Поиск границ и строк';label.classList.remove('found')}schedule()};
  contourWorker.onerror=()=>{label.textContent='Контур проверяется после снимка';stopContourPreview()};tick()
@@ -763,10 +763,10 @@ async function filePage(blob,name,key,max){
  async function savedPageSource(record,key){
   if(archiveRecord(record)){
    const parts=record.index.parts;
-   return {count:parts.length,canUndo:!!record.undo?.index,rotation:n=>pageRotation(parts[n]),read:async n=>{const p=parts[n];if(!p)throw Error('Номер страницы вне диапазона');const b=await dbGet('images',p.key);if(!b||b.size!==p.size)throw Error('Страница отсутствует');return b}}
+   return {count:parts.length,rotation:n=>pageRotation(parts[n]),read:async n=>{const p=parts[n];if(!p)throw Error('Номер страницы вне диапазона');const b=await dbGet('images',p.key);if(!b||b.size!==p.size)throw Error('Страница отсутствует');return b}}
   }
   const legacy=await legacyArchive(record,key),{images}=legacy;
-  return {count:images.length,canUndo:false,rotation:n=>pageRotation(legacy.record.index.parts[n]),read:async n=>{if(!images[n])throw Error('Номер страницы вне диапазона');return images[n][1]}}
+  return {count:images.length,rotation:n=>pageRotation(legacy.record.index.parts[n]),read:async n=>{if(!images[n])throw Error('Номер страницы вне диапазона');return images[n][1]}}
  }
  let viewerRun=0,viewerState=null;
  function releaseViewerCanvas(){const body=$('firstPageBody');for(const c of body.querySelectorAll('canvas'))c.width=c.height=1;body.replaceChildren()}
@@ -780,7 +780,7 @@ async function filePage(blob,name,key,max){
   $('viewerZoomOut').disabled=!n||state.zoom<=1;$('viewerZoomIn').disabled=!n||state.zoom>=3;
   $('viewerZoomReset').textContent=Math.round((state?.zoom||1)*100)+'%';
   const blocked=!n||!!state?.saving||appendSession?.key===state?.key;
-  const rot=$('viewerRotate'),del=$('viewerDelete'),undo=$('viewerUndo');if(rot)rot.disabled=blocked;if(del)del.disabled=blocked||n<=1;if(undo)undo.disabled=blocked||!state?.canUndo;
+  const rot=$('viewerRotate'),del=$('viewerDelete'),undo=$('viewerUndo');if(rot)rot.disabled=blocked;if(del)del.disabled=blocked||n<=1;if(undo)undo.disabled=blocked||!state?.undo;
   if(state?.saving){$('viewerPrev').disabled=$('viewerNext').disabled=$('viewerPage').disabled=true}else $('viewerPage').disabled=false;
  }
  function viewerLayout(reset=false){
@@ -806,58 +806,79 @@ async function filePage(blob,name,key,max){
  function setupViewer(name){
   const d=$('firstPageDialog');++viewerRun;viewerState=null;releaseViewerCanvas();
   $('firstPageTitle').textContent=name;$('viewerMessage').textContent='';viewerControls(null);
-  d.onclose=()=>{++viewerRun;viewerState=null;releaseViewerCanvas();$('viewerMessage').textContent='';viewerControls(null)};
+  d.onclose=()=>{if(d.open)return;++viewerRun;viewerState=null;releaseViewerCanvas();$('viewerMessage').textContent='';viewerControls(null)};
   if(!d.open)d.showModal();
  }
  async function openSavedPDF(record,name,key){
   setupViewer(name);const token=viewerRun;$('viewerMessage').textContent='Открываю документ…';
-  try{const source=await savedPageSource(record,key);if(token!==viewerRun||!$('firstPageDialog').open)return;
-   if(!source.count)throw Error('Документ пуст');viewerState={...source,key,page:0,zoom:1,saving:false};await viewerPage(0)
+  try{record=await dbGet('images',key);if(!record)throw Error('Документ отсутствует.');
+    if(record.undo?.index)record=await discardStoredUndo(key,record);
+    const source=await savedPageSource(record,key);if(token!==viewerRun||!$('firstPageDialog').open)return;
+   if(!source.count)throw Error('Документ пуст');viewerState={...source,key,page:0,zoom:1,saving:false,undo:null};await viewerPage(0)
   }catch(e){if(token===viewerRun)$('viewerMessage').textContent=e.message||'Не удалось открыть PDF'}
  }
  
- // Rebuild the page index only; JPEG records remain bit-identical.
- async function editSavedPage(key,n,action){
+ // Remove old 3.7.4 persistent history without touching live pages.
+ async function discardStoredUndo(key,record){
+  if(!archiveRecord(record)||!record.undo?.index)return record;
+  const clean={...record};delete clean.undo;
+  const kept=new Set(record.index.parts.map(p=>p.key));
+  await new Promise((resolve,reject)=>{
+   const tx=db.transaction('images','readwrite'),i=tx.objectStore('images');
+   tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error||Error('Не удалось очистить историю изменений'));
+   for(const p of record.undo.index.parts)if(!kept.has(p.key))i.delete(p.key);
+   i.put(clean,key)
+  });
+  return clean
+ }
+
+ // Undo is session-only: a previous index and at most one JPEG Blob in memory.
+ // The saved document always contains only current pages, even on sudden exit.
+ async function editSavedPage(key,n,action,sessionUndo=null){
   if(appendSession?.key===key)throw Error('Сначала заверши продолжение документа.');
   let item=await dbGet('images',key),legacy=null;
   if(!item)throw Error('Документ отсутствует.');
   if(!archiveRecord(item)){legacy=await legacyArchive(item,key);item=legacy.record}
   let index,undo=null,selected=n;
   if(action==='undo'){
-   if(!item.undo?.index)throw Error('Нет действия для отмены');
-   index=item.undo.index;selected=item.undo.page
+   if(!sessionUndo?.index||sessionUndo.key!==key)throw Error('Нет действия для отмены в текущем сеансе');
+   index=sessionUndo.index;selected=sessionUndo.page
   }else{
    const pages=pagesFromArchive(item);
    if(!Number.isInteger(n)||n<0||n>=pages.length)throw Error('Номер страницы вне диапазона');
+   undo={key,index:item.index,page:n,action};
    if(action==='rotate')pages[n].pdfPage.rotation=normalizeRotation(pages[n].pdfPage.rotation+90);
    else if(action==='delete'){
     if(pages.length<=1)throw Error('Последнюю страницу удалить нельзя. Удали документ из списка файлов.');
-    pages.splice(n,1)
+    const p=item.index.parts[n],blob=legacy?legacy.images[n][1]:await dbGet('images',p.key);
+    if(!blob||blob.size!==p.size)throw Error('Страница отсутствует');
+    undo.removed={key:p.key,blob};pages.splice(n,1)
    }else throw Error('Неизвестное действие');
    index=pdfIndex(pages);index.pid=item.index.pid;
-   undo={index:item.index,page:n,action}
   }
-  const record={...item,index,size:index.size,undo},metadata=await dbGet('meta','file:'+key);
-  const keep=new Set([...index.parts,...(undo?.index?.parts||[])].map(p=>p.key));
+  const record={...item,index,size:index.size};delete record.undo;
+  const metadata=await dbGet('meta','file:'+key);
+  const keep=new Set(index.parts.map(p=>p.key));
   const obsolete=[...item.index.parts,...(item.undo?.index?.parts||[])].filter(p=>!keep.has(p.key));
   await new Promise((resolve,reject)=>{
    const tx=db.transaction(['images','meta'],'readwrite'),i=tx.objectStore('images'),m=tx.objectStore('meta');
    tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error||Error('Изменение не сохранено'));
-   if(legacy)for(const [k,b] of legacy.images)i.put(b,k);
+   if(legacy)for(const [k,b] of legacy.images)if(keep.has(k))i.put(b,k);
+   if(action==='undo'&&sessionUndo.removed)i.put(sessionUndo.removed.blob,sessionUndo.removed.key);
    for(const p of obsolete)i.delete(p.key);
    i.put(record,key);m.put({...metadata,name:exportName(key),size:index.size},'file:'+key)
   });
-  return {record,page:Math.max(0,Math.min(index.parts.length-1,selected))}
+  return {record,undo,page:Math.max(0,Math.min(index.parts.length-1,selected))}
  }
  async function rotateSavedPage(key,n){return (await editSavedPage(key,n,'rotate')).record}
  async function editViewerPage(action){
-  const s=viewerState;if(!s||s.saving||busy||cloudPending||appendSession?.key===s.key)return;
+  const s=viewerState;if(!s||!$('firstPageDialog').open||s.saving||busy||cloudPending||appendSession?.key===s.key)return;
   if(action==='delete'&&(s.count<=1||!confirm('Удалить страницу '+(s.page+1)+'? Действие можно отменить.')))return;
-  if(action==='undo'&&!s.canUndo)return;
+  if(action==='undo'&&!s.undo)return;
   ++viewerRun;s.saving=true;busy=true;viewerControls(s);$('viewerMessage').textContent='Сохраняю изменение…';
   try{
-   const {record,page}=await editSavedPage(s.key,s.page,action),source=await savedPageSource(record,s.key);
-   if(viewerState===s){Object.assign(s,source);s.saving=false;await viewerPage(page);
+   const {record,page,undo}=await editSavedPage(s.key,s.page,action,s.undo),source=await savedPageSource(record,s.key);
+   if(viewerState===s){Object.assign(s,source,{undo});s.saving=false;await viewerPage(page);
     if(viewerState===s)$('viewerMessage').textContent=action==='rotate'?'Поворот сохранён':action==='delete'?'Страница удалена. Можно отменить.':'Последнее действие отменено'}
    await renderFiles()
   }catch(e){if(viewerState===s){s.saving=false;viewerControls(s);$('viewerMessage').textContent=e.message||'Изменение не сохранено'}}
@@ -1008,7 +1029,7 @@ async function extendBatch(){if(batchLimit!==BASE_LIMIT||shots.length<BASE_LIMIT
 async function replaceShot(id,f){let i=shots.findIndex(s=>s.id===id),old=shots[i];if(!old||old.state==='processing'||adding||capturePending||busy)return;if(!await checkSpace(f.size*2+4*MB))return;adding=true;let newId=uid(),c;try{c=drawScaled(await loadImage(f),300);await dbPut('images',newId,f);let fresh={...old,pdfPage:null,id:newId,name:f.name||old.name,size:f.size,type:f.type||'image/jpeg',thumb:c.toDataURL('image/jpeg',.7),rotation:0,savedCorners:null,corners:null,manualBoundary:null,savedBoundary:null,fullFrame:false,geometry:null,edgeUncertain:false,results:[],imageVersion:0,ocrGeometry:0,ocrState:null,state:'queued',error:''};shots[i]=fresh;try{await saveCheckpoint()}catch(e){shots[i]=old;await dbDelete('images',newId).catch(()=>{});throw e}selected=newId;activeResult=null;await dbDelete('images',id).catch(()=>{});await deleteProcessed(old);if(cloudProvider==='gdrive'&&driveMode==='api')enqueueCloud(fresh);toast('Снимок заменён без изменения номера.')}catch(e){resourceNotice('Пересъёмка не сохранена: '+e.message)}finally{if(c)c.width=c.height=1;adding=false;renderAll();pump()}}
 const RETRY_MS=60000, MAX_RETRIES=3;
 async function retryDrive(fn,wait=ms=>new Promise(r=>setTimeout(r,ms))){let last;for(let i=0;i<=MAX_RETRIES;i++){try{return await fn()}catch(e){last=e;if(i<MAX_RETRIES){$('cloudStatus').textContent='Локальная копия сохранена. Повтор '+(i+1)+'/'+MAX_RETRIES+' через 60 секунд.';await wait(RETRY_MS)}}}throw last}
-const APP_VERSION='3.7.4';
+const APP_VERSION='3.7.5';
 function compareVersions(a,b){const av=String(a).split('.').map(Number),bv=String(b).split('.').map(Number);for(let i=0;i<Math.max(av.length,bv.length);i++){let diff=(av[i]||0)-(bv[i]||0);if(diff)return Math.sign(diff)}return 0}
 async function latestRelease(){const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),10000);try{const r=await fetch('./release.json',{cache:'no-store',signal:controller.signal});if(!r.ok)throw Error('Сервер обновлений недоступен');const v=(await r.json()).version;if(typeof v!=='string'||!/^\d+\.\d+(?:\.\d+)?$/.test(v))throw Error('Не удалось проверить номер версии');return v}finally{clearTimeout(timer)}}
 let lastReleaseCheck=0;

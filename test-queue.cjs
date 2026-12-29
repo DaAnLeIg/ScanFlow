@@ -66,8 +66,18 @@ console.log('PASS: PDF atomic success/rollback, confidence preservation, single 
   const actual=await readSavedExport(saved.key,record);
   if(await actual.text()!==data)throw Error('archive byte equivalence');
   dbGet=async(n,k)=>records.get(n+k);
+  appendSession={key:saved.key,pages:pagesFromArchive(record)};
+  projectId='append-pid';await add(301);
+  const draft=await (await readDraft(true)).text();
+  if(!draft.includes('/Count 301 ')||draft.indexOf('img-300;')>draft.indexOf('img-301;'))throw Error('append ordering');
+  fail=true;try{await commitArchive('book.pdf')}catch{}fail=false;
+  if(records.get('images'+saved.key).index.parts.length!==300||shots.length!==1)throw Error('append rollback');
+  const result=await commitArchive('book.pdf');
+  if(result.key!==saved.key||appendSession||shots.length)throw Error('append target');
+  const appended=await readSavedExport(saved.key);
+  if(await appended.text()!==draft)throw Error('append data mismatch');
   await deleteSavedExport(saved.key);
-  if(records.has('images'+saved.key)||records.has('imagesprocessed:id1:whole'))throw Error('archive cleanup');
+  if(records.has('images'+saved.key)||records.has('imagesprocessed:id1:whole')||records.has('imagesprocessed:id301:whole'))throw Error('archive cleanup');
  })()`,sandbox);
  console.log('PASS: 3.6.1 checkpoint rollback at 173, 300 ordered PDF pages, xref and page replacement');
 })().catch(e=>{console.error(e);process.exitCode=1});
@@ -86,10 +96,10 @@ console.log('PASS: PDF atomic success/rollback, confidence preservation, single 
   if(!image||String(new Uint8Array(await image.arrayBuffer()))!=='255,216,255,217')throw Error('invalid thumbnail '+name)
  }
  })()`,box);
- console.log('3.7.0: PDF and ZIP cover extraction passed');
+ console.log('3.7.1: PDF and ZIP cover extraction passed');
 })().catch(e=>{console.error(e);process.exitCode=1});
 
-// 3.7.0: local calendar date and 24-hour time; cross-project collisions.
+// 3.7.1: local calendar date and 24-hour time; cross-project collisions.
 (async()=>{
  const box=vm.createContext({console,Date,document:{},Blob,URL});
  vm.runInContext(code,box);

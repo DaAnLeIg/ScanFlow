@@ -77,3 +77,5 @@
 @media(max-width:770px){#firstPageDialog{width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;margin:0;border-radius:0}.viewer-bar{justify-content:center}}
 
 #viewerRotate{white-space:nowrap;font-weight:650}.viewer-zoom{flex-wrap:wrap}
+
+#viewerDelete,#viewerUndo{white-space:nowrap}.viewer-bar .viewer-zoom{flex:1;justify-content:flex-end;flex-wrap:wrap}@media(max-width:770px){.viewer-bar .viewer-zoom{justify-content:center}}

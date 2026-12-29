@@ -104,7 +104,7 @@ function regions(s){return [{x:0,y:0,w:1,h:1,part:'whole'}]}
 async function geometryPixels(c,opts){
  const w=c.width,h=c.height,read=()=>c.getContext('2d',{willReadFrequently:true}).getImageData(0,0,w,h).data;
  if(typeof Worker==='function')try{
-  return await new Promise((resolve,reject)=>{let worker=new Worker('./geometry-worker.js?v=3.7.3'),timer,finish=(err,r)=>{clearTimeout(timer);worker.terminate();err?reject(err):resolve(r)};
+  return await new Promise((resolve,reject)=>{let worker=new Worker('./geometry-worker.js?v=3.7.4'),timer,finish=(err,r)=>{clearTimeout(timer);worker.terminate();err?reject(err):resolve(r)};
     timer=setTimeout(()=>finish(Error('Превышено время обработки')),90000);
     worker.onmessage=e=>finish(e.data.error?Error(e.data.error):null,e.data);
     worker.onerror=e=>finish(Error(e.message||'Ошибка рабочего потока'));
@@ -113,12 +113,63 @@ async function geometryPixels(c,opts){
  }catch(e){if(cameraStream){processingBlocked=true;throw Error('Закрой камеру, чтобы продолжить обработку.')}console.warn('Geometry worker:',e.message)}
  return ScanGeometry.process(read(),w,h,opts)
 }
+
+let orientationWorker=null,orientationTail=Promise.resolve(),orientationIdle=0,orientationRetryAfter=0;
+function orientationCorrection(data){
+ if(!data||data.orientation_degrees===null||data.orientation_confidence===null)return null;
+ const deg=Number(data.orientation_degrees),confidence=Number(data.orientation_confidence);
+ if(![0,90,180,270].includes(deg)||!Number.isFinite(confidence)||confidence<8)return null;
+ // Tesseract.js detect already returns the clockwise correction, not the
+ // original tilt: [0,270,180,90] indexed by the native orientation ID.
+ return deg
+}
+function orientationTimeout(p,ms,late){
+ let timer,expired=false;
+ const watched=Promise.resolve(p).then(v=>{if(expired){late?.(v);throw Error('Время анализа ориентации истекло')}return v});
+ return Promise.race([watched,new Promise((_,reject)=>{timer=setTimeout(()=>{expired=true;reject(Error('Время анализа ориентации истекло'))},ms)})]).finally(()=>clearTimeout(timer))
+}
+async function closeOrientationWorker(){
+ clearTimeout(orientationIdle);const w=orientationWorker;orientationWorker=null;
+ try{await w?.terminate()}catch{}
+}
+async function getOrientationWorker(){
+ if(orientationWorker)return orientationWorker;
+ if(Date.now()<orientationRetryAfter)throw Error('Модель ориентации временно недоступна');
+ const T=await loadTesseract(),root=new URL('./ocr/',location.href).href;
+ orientationWorker=await orientationTimeout(T.createWorker('osd',0,{
+  workerPath:root+'worker.min.js',workerBlobURL:false,corePath:root+'tesseract-core.js',
+  langPath:root+'lang',legacyCore:true,legacyLang:true,cacheMethod:'write',
+  errorHandler:e=>console.warn('OSD:',e)
+ }),45000,w=>w.terminate().catch(()=>{}));
+ return orientationWorker
+}
+async function autoOrientCanvas(canvas,s){
+ if(s.manualRotation||s.rotation||typeof Worker!=='function')return canvas;
+ if(Date.now()<orientationRetryAfter){s.orientationStatus='unavailable';return canvas}
+ let sample=drawScaled(canvas,1800);
+ const job=orientationTail.then(async()=>{
+  clearTimeout(orientationIdle);
+  try{
+   const w=await getOrientationWorker(),res=await orientationTimeout(w.detect(sample),12000);
+   return orientationCorrection(res?.data)
+  }catch(e){
+   orientationRetryAfter=Date.now()+120000;
+   await closeOrientationWorker();console.warn('OSD fallback:',e.message||e);return null
+  }finally{sample.width=sample.height=1;orientationIdle=setTimeout(()=>{orientationTail=orientationTail.then(closeOrientationWorker).catch(()=>{})},30000)}
+ });
+ orientationTail=job.catch(()=>{});
+ const correction=await job;
+ s.orientationStatus=correction===null?'unconfirmed':'confirmed';s.autoRotation=correction||0;
+ if(!correction)return canvas;
+ const out=drawScaled(canvas,Math.max(canvas.width,canvas.height),correction);canvas.width=canvas.height=1;return out
+}
+
 async function pageCanvas(s,r,enhance=false,max=2600){
  if(enhance&&s.imageVersion>=34){let saved=await dbGet('images',processedKey(s,r));if(saved)return drawScaled(await loadImage(saved),max)}
  let c=await baseCanvas(s,max);if(!enhance)return c;
  try{let result=await geometryPixels(c,{max,rotation:s.rotation,enhance:settings.enhance,corners:s.corners,manualBoundary:s.manualBoundary,fullFrame:s.fullFrame});s.edgeUncertain=(!result.status.edges||result.status.partial)&&!s.fullFrame;s.geometry=result.status;
  let raw=newCanvas(result.w,result.h),ctx=raw.getContext('2d'),image=ctx.createImageData(result.w,result.h);image.data.set(result.data);ctx.putImageData(image,0,0);
- let l=result.layout,out=newCanvas(l.w,l.h),target=out.getContext('2d');target.fillStyle='#fff';target.fillRect(0,0,l.w,l.h);target.imageSmoothingQuality='high';target.drawImage(raw,l.x,l.y,l.drawW,l.drawH);raw.width=raw.height=1;return out
+ let l=result.layout,out=newCanvas(l.w,l.h),target=out.getContext('2d');target.fillStyle='#fff';target.fillRect(0,0,l.w,l.h);target.imageSmoothingQuality='high';target.drawImage(raw,l.x,l.y,l.drawW,l.drawH);raw.width=raw.height=1;return await autoOrientCanvas(out,s)
  }finally{c.width=c.height=1}
 }
 
@@ -181,7 +232,7 @@ async function renderPreview(){
  $('toggleOriginal').textContent=original?'Показать обработанный':'Показать оригинал';
  $('manualCorners').textContent=cornerEdit?'Отмена':'Границы';
  $('fullFrameBtn').textContent=s.fullFrame?'Автообрезка':'Весь кадр';$('fullFrameBtn').setAttribute('aria-pressed',String(!!s.fullFrame));
- $('cornerHint').textContent=cornerEdit?'Подготовка снимка…':(s.corners||s.manualBoundary?'Ручные границы применены · A4':s.fullFrame?'Весь кадр сохранён · A4':s.geometry?.textOnly?'Выравнивание по строкам. Проверь поля.':s.geometry?.partial?'Часть страницы вне кадра. Проверь текст и границы.':s.edgeUncertain?'Проверь границы вручную.':s.geometry?.edges?'Контур найден · A4':'');
+ $('cornerHint').textContent=cornerEdit?'Подготовка снимка…':(s.corners||s.manualBoundary?'Ручные границы применены · A4':s.fullFrame?'Весь кадр сохранён · A4':s.geometry?.textOnly?'Выравнивание по строкам. Проверь поля.':s.geometry?.partial?'Часть страницы вне кадра. Проверь текст и границы.':s.edgeUncertain?'Проверь границы вручную.':s.geometry?.edges?('Контур найден · A4'+(s.orientationStatus==='unconfirmed'?' · проверь верх страницы':'')):'');
  const cv=$('previewCanvas');cv.classList.toggle('boundary-edit',!!cornerEdit);
  try{
   if(cornerEdit?.source&&cornerEdit.id===s.id){cv.dataset.shot=s.id;cv.width=cornerEdit.source.width;cv.height=cornerEdit.source.height;paintBoundary();return}
@@ -255,7 +306,7 @@ let contourWorker=null,contourTimer=null,contourGeneration=0;
 function stopContourPreview(){contourGeneration++;clearTimeout(contourTimer);contourWorker?.terminate();contourWorker=null;let cv=$('cameraOverlay');if(cv)cv.getContext('2d').clearRect(0,0,cv.width,cv.height)}
 function startContourPreview(){
  stopContourPreview();if(typeof Worker!=='function')return;let generation=contourGeneration,video=$('cameraVideo'),overlay=$('cameraOverlay'),label=$('cameraContourStatus');let sample=newCanvas(400,300);
- try{contourWorker=new Worker('./geometry-worker.js?v=3.7.3')}catch{return}let schedule=()=>{if(generation===contourGeneration&&cameraStream)contourTimer=setTimeout(tick,700)};
+ try{contourWorker=new Worker('./geometry-worker.js?v=3.7.4')}catch{return}let schedule=()=>{if(generation===contourGeneration&&cameraStream)contourTimer=setTimeout(tick,700)};
  let tick=()=>{if(!cameraStream||generation!==contourGeneration)return;if(capturePending||!video.videoWidth||resourceBlocked){schedule();return}let k=400/Math.max(video.videoWidth,video.videoHeight);sample.width=Math.max(1,Math.round(video.videoWidth*k));sample.height=Math.max(1,Math.round(video.videoHeight*k));let ctx=sample.getContext('2d',{willReadFrequently:true});ctx.drawImage(video,0,0,sample.width,sample.height);let data=ctx.getImageData(0,0,sample.width,sample.height).data;try{contourWorker.postMessage({id:generation,data,w:sample.width,h:sample.height,detectOnly:true},[data.buffer])}catch{schedule()}};
  contourWorker.onmessage=e=>{if(generation!==contourGeneration)return;let model=e.data.model,ctx=overlay.getContext('2d');overlay.width=sample.width;overlay.height=sample.height;if(model){let map=ScanGeometry.mapFor(model);if(map){ctx.strokeStyle='#fff';ctx.shadowColor='#111';ctx.shadowBlur=3;ctx.fillStyle=ctx.strokeStyle;ctx.lineWidth=1.6;ctx.beginPath();let path=ScanGeometry.visibleOutline(model);path.forEach(([x,y],i)=>i?ctx.lineTo(x*overlay.width,y*overlay.height):ctx.moveTo(x*overlay.width,y*overlay.height));ctx.closePath();ctx.stroke();for(let [x,y] of ScanGeometry.clipPolygon(model.quad)){ctx.beginPath();ctx.arc(x*overlay.width,y*overlay.height,2.6,0,Math.PI*2);ctx.fill()}}label.textContent=model.partial?'Часть поля за кадром · проверь текст':model.curved?'Изгиб страницы':'Контур документа'}else{label.textContent='Поиск границ и строк';label.classList.remove('found')}schedule()};
  contourWorker.onerror=()=>{label.textContent='Контур проверяется после снимка';stopContourPreview()};tick()
@@ -500,7 +551,7 @@ async function deleteSavedExport(key){
  return new Promise((resolve,reject)=>{
   const tx=db.transaction(['images','meta'],'readwrite'),i=tx.objectStore('images'),m=tx.objectStore('meta');
   tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error||Error('Удаление прервано'));
-  if(archiveRecord(item))for(const p of item.index.parts)i.delete(p.key);
+  if(archiveRecord(item))for(const p of [...item.index.parts,...(item.undo?.index?.parts||[])])i.delete(p.key);
   i.delete(key);m.delete('file:'+key)
  })
 }
@@ -508,12 +559,13 @@ async function commitArchive(name){
  await writing;
  const oldId=projectId,oldShots=shots.slice(),index=pdfIndex(combinedPages());
  if(!oldShots.length||index.parts.length!==combinedPages().length||oldShots.some(s=>s.pdfDirty))throw Error('Не все страницы обработаны');
- const key=appendSession?.key||exportKey(oldId,name),newId=uid(),next={...meta(),projectId:newId,projectName:'Новый документ',mode:'single',shots:[],batchLimit:BASE_LIMIT,appendSession:null};
+ const key=appendSession?.key||exportKey(oldId,name),previous=appendSession?await dbGet('images',key):null,newId=uid(),next={...meta(),projectId:newId,projectName:'Новый документ',mode:'single',shots:[],batchLimit:BASE_LIMIT,appendSession:null};
  clearTimeout(saveTimer);
  await new Promise((resolve,reject)=>{
   const tx=db.transaction(['images','meta'],'readwrite'),i=tx.objectStore('images'),m=tx.objectStore('meta');
   tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error||Error('Сохранение PDF прервано'));
   for(const p of index.parts){const r=i.get(p.key);r.onsuccess=()=>{if(!r.result||r.result.size!==p.size)tx.abort()}}
+  const kept=new Set(index.parts.map(p=>p.key));for(const p of previous?.undo?.index?.parts||[])if(!kept.has(p.key))i.delete(p.key);
   i.put({kind:'scanflow-pdf-v1',index,size:index.size},key);
   m.put({saved:Date.now(),name,size:index.size},'file:'+key);
   for(const s of oldShots){i.delete(s.id);for(const part of ['left','right'])i.delete('processed:'+s.id+':'+part)}
@@ -711,10 +763,10 @@ async function filePage(blob,name,key,max){
  async function savedPageSource(record,key){
   if(archiveRecord(record)){
    const parts=record.index.parts;
-   return {count:parts.length,rotation:n=>pageRotation(parts[n]),read:async n=>{const p=parts[n];if(!p)throw Error('Номер страницы вне диапазона');const b=await dbGet('images',p.key);if(!b||b.size!==p.size)throw Error('Страница отсутствует');return b}}
+   return {count:parts.length,canUndo:!!record.undo?.index,rotation:n=>pageRotation(parts[n]),read:async n=>{const p=parts[n];if(!p)throw Error('Номер страницы вне диапазона');const b=await dbGet('images',p.key);if(!b||b.size!==p.size)throw Error('Страница отсутствует');return b}}
   }
   const legacy=await legacyArchive(record,key),{images}=legacy;
-  return {count:images.length,rotation:n=>pageRotation(legacy.record.index.parts[n]),read:async n=>{if(!images[n])throw Error('Номер страницы вне диапазона');return images[n][1]}}
+  return {count:images.length,canUndo:false,rotation:n=>pageRotation(legacy.record.index.parts[n]),read:async n=>{if(!images[n])throw Error('Номер страницы вне диапазона');return images[n][1]}}
  }
  let viewerRun=0,viewerState=null;
  function releaseViewerCanvas(){const body=$('firstPageBody');for(const c of body.querySelectorAll('canvas'))c.width=c.height=1;body.replaceChildren()}
@@ -727,7 +779,8 @@ async function filePage(blob,name,key,max){
   $('viewerPrev').disabled=!n||p<=0;$('viewerNext').disabled=!n||p>=n-1;
   $('viewerZoomOut').disabled=!n||state.zoom<=1;$('viewerZoomIn').disabled=!n||state.zoom>=3;
   $('viewerZoomReset').textContent=Math.round((state?.zoom||1)*100)+'%';
-  const rot=$('viewerRotate');if(rot)rot.disabled=!n||!!state?.saving||appendSession?.key===state?.key;
+  const blocked=!n||!!state?.saving||appendSession?.key===state?.key;
+  const rot=$('viewerRotate'),del=$('viewerDelete'),undo=$('viewerUndo');if(rot)rot.disabled=blocked;if(del)del.disabled=blocked||n<=1;if(undo)undo.disabled=blocked||!state?.canUndo;
   if(state?.saving){$('viewerPrev').disabled=$('viewerNext').disabled=$('viewerPage').disabled=true}else $('viewerPage').disabled=false;
  }
  function viewerLayout(reset=false){
@@ -764,36 +817,54 @@ async function filePage(blob,name,key,max){
  }
  
  // Rebuild the page index only; JPEG records remain bit-identical.
- async function rotateSavedPage(key,n){
+ async function editSavedPage(key,n,action){
   if(appendSession?.key===key)throw Error('Сначала заверши продолжение документа.');
   let item=await dbGet('images',key),legacy=null;
   if(!item)throw Error('Документ отсутствует.');
   if(!archiveRecord(item)){legacy=await legacyArchive(item,key);item=legacy.record}
-  const pages=pagesFromArchive(item);
-  if(!Number.isInteger(n)||n<0||n>=pages.length)throw Error('Номер страницы вне диапазона');
-  pages[n].pdfPage.rotation=normalizeRotation(pages[n].pdfPage.rotation+90);
-  const index=pdfIndex(pages);index.pid=item.index.pid;
-  const record={...item,index,size:index.size},metadata=await dbGet('meta','file:'+key);
+  let index,undo=null,selected=n;
+  if(action==='undo'){
+   if(!item.undo?.index)throw Error('Нет действия для отмены');
+   index=item.undo.index;selected=item.undo.page
+  }else{
+   const pages=pagesFromArchive(item);
+   if(!Number.isInteger(n)||n<0||n>=pages.length)throw Error('Номер страницы вне диапазона');
+   if(action==='rotate')pages[n].pdfPage.rotation=normalizeRotation(pages[n].pdfPage.rotation+90);
+   else if(action==='delete'){
+    if(pages.length<=1)throw Error('Последнюю страницу удалить нельзя. Удали документ из списка файлов.');
+    pages.splice(n,1)
+   }else throw Error('Неизвестное действие');
+   index=pdfIndex(pages);index.pid=item.index.pid;
+   undo={index:item.index,page:n,action}
+  }
+  const record={...item,index,size:index.size,undo},metadata=await dbGet('meta','file:'+key);
+  const keep=new Set([...index.parts,...(undo?.index?.parts||[])].map(p=>p.key));
+  const obsolete=[...item.index.parts,...(item.undo?.index?.parts||[])].filter(p=>!keep.has(p.key));
   await new Promise((resolve,reject)=>{
    const tx=db.transaction(['images','meta'],'readwrite'),i=tx.objectStore('images'),m=tx.objectStore('meta');
-   tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error||Error('Поворот не сохранён'));
+   tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error||Error('Изменение не сохранено'));
    if(legacy)for(const [k,b] of legacy.images)i.put(b,k);
+   for(const p of obsolete)i.delete(p.key);
    i.put(record,key);m.put({...metadata,name:exportName(key),size:index.size},'file:'+key)
   });
-  return record
+  return {record,page:Math.max(0,Math.min(index.parts.length-1,selected))}
  }
- async function rotateViewerPage(){
-  const s=viewerState;if(!s||s.saving||busy||cloudPending)return;
-  s.saving=true;viewerControls(s);$('viewerMessage').textContent='Сохраняю поворот…';
+ async function rotateSavedPage(key,n){return (await editSavedPage(key,n,'rotate')).record}
+ async function editViewerPage(action){
+  const s=viewerState;if(!s||s.saving||busy||cloudPending||appendSession?.key===s.key)return;
+  if(action==='delete'&&(s.count<=1||!confirm('Удалить страницу '+(s.page+1)+'? Действие можно отменить.')))return;
+  if(action==='undo'&&!s.canUndo)return;
+  ++viewerRun;s.saving=true;busy=true;viewerControls(s);$('viewerMessage').textContent='Сохраняю изменение…';
   try{
-   const record=await rotateSavedPage(s.key,s.page),source=await savedPageSource(record,s.key);
-   if(viewerState===s){Object.assign(s,source);s.saving=false;await viewerPage(s.page);$('viewerMessage').textContent='Поворот сохранён'}
-   // Replace stale row closures and rotated first-page cover.
+   const {record,page}=await editSavedPage(s.key,s.page,action),source=await savedPageSource(record,s.key);
+   if(viewerState===s){Object.assign(s,source);s.saving=false;await viewerPage(page);
+    if(viewerState===s)$('viewerMessage').textContent=action==='rotate'?'Поворот сохранён':action==='delete'?'Страница удалена. Можно отменить.':'Последнее действие отменено'}
    await renderFiles()
-  }catch(e){if(viewerState===s){s.saving=false;viewerControls(s);$('viewerMessage').textContent=e.message||'Поворот не сохранён'}}
+  }catch(e){if(viewerState===s){s.saving=false;viewerControls(s);$('viewerMessage').textContent=e.message||'Изменение не сохранено'}}
+  finally{busy=false;renderMeta()}
  }
  function bindDocumentViewer(){
-  $('viewerRotate').onclick=rotateViewerPage;
+  $('viewerRotate').onclick=()=>editViewerPage('rotate');$('viewerDelete').onclick=()=>editViewerPage('delete');$('viewerUndo').onclick=()=>editViewerPage('undo');
   $('firstPageDialog').addEventListener('cancel',e=>{if(viewerState?.saving)e.preventDefault()});
   $('firstPageDialog').querySelector('form').addEventListener('submit',e=>{if(viewerState?.saving)e.preventDefault()});
 
@@ -860,7 +931,7 @@ async function exportFormat(format,fromCamera=false,automatic=false){if(!['pdf',
 async function backup(){if(busy||capturePending||running.size||!shots.length)return toast('Нет снимков для резервной копии.');startBusy('Резервная копия');try{let files=[['project.json',JSON.stringify(meta())]];for(let i=0;i<shots.length;i++){checkCancel();let s=shots[i];updateProgress(i,shots.length,s.name);files.push(['originals/'+s.id+'.image',await dbGet('images',s.id)])}let blob=await zipFiles(files),name=await deliver(blob,safeName(projectName)+'.scanflow');downloadBlob(blob,name);toast('Резервная копия подготовлена.')}catch(e){toast(e.message,true)}finally{finishBusy()}}
 async function restore(file){if(appendSession)return toast('Сначала заверши или очисти текущий пакет.');if(busy||adding||capturePending||running.size||!file)return;startBusy('Открытие резервной копии',false);try{let map=await unzipStored(file),json=map.get('project.json');if(!json)throw Error('Нет данных проекта.');let m=JSON.parse(await json.text());if(!Array.isArray(m.shots)||m.shots.some(s=>typeof s.id!=='string'||!map.has('originals/'+s.id+'.image')))throw Error('Копия повреждена');if(m.shots.length>HARD_LIMIT)throw Error('В копии больше 300 снимков. Раздели пакет.');if(shots.length&&!confirm('Заменить текущий локальный проект резервной копией?'))return;let restored=[];for(let i=0;i<m.shots.length;i++){let s=m.shots[i],b=map.get('originals/'+s.id+'.image'),newId=uid(),f=new Blob([b],{type:s.type||'image/jpeg'});await dbPut('images',newId,f);restored.push(normalizeShot({...s,pdfPage:null,id:newId,imageVersion:0,state:'queued'}));updateProgress(i+1,m.shots.length,s.name)}for(let s of shots){await dbDelete('images',s.id);await deleteProcessed(s)}shots=restored;batchLimit=m.shots.length>BASE_LIMIT||m.batchLimit===HARD_LIMIT?HARD_LIMIT:BASE_LIMIT;projectId=uid();projectName=String(m.projectName||'Восстановленный проект');mode='single';settings={...settings,...m.settings,sortNumbers:false};if(!m.v2)settings.enhance='smart';cloudFolder=cloudHandle=null;driveRoot=null;driveDirs.clear();driveFiles.clear();cloudProvider='local';await dbDelete('meta','cloud');selected=shots[0]?.id??null;activeResult=null;applyUISettings();await saveMeta();switchTab('capture');renderAll();toast('Проект восстановлен.')}catch(e){toast(e.message,true)}finally{finishBusy()}}
 function applyUISettings(){$('projectName').value=projectName;for(let k of Object.keys(settings)){let el=$(k);if(!el)continue;if(el.type==='checkbox')el.checked=!!settings[k];else el.value=settings[k]}let radio=document.querySelector('[name="provider"][value="'+cloudProvider+'"]');if(radio)radio.checked=true}
-function bind(){qa('[data-tab]').forEach(b=>b.onclick=()=>switchTab(b.dataset.tab));$('cameraBtn').onclick=cameraStart;$('closeCamera').onclick=()=>{if(!cameraFinishing)$('cameraDialog').close()};$('cameraDialog').addEventListener('cancel',e=>{if(cameraFinishing)e.preventDefault()});$('cameraDialog').addEventListener('close',cameraStop);$('captureBtn').onclick=takePhoto;$('cameraDone').onclick=finishCameraPDF;$('nativeCamera').onclick=()=>{if(cameraFinishing||capturePending)return;$('cameraDialog').close();$('cameraInput').click()};$('importBtn').onclick=$('emptyImport').onclick=()=>$('fileInput').click();$('folderBtn').onclick=()=>$('folderInput').click();for(let id of ['fileInput','folderInput','cameraInput'])$(id).onchange=async e=>{let fs=Array.from(e.target.files);e.target.value='';await addFiles(fs)};$('dropzone').ondragover=e=>{e.preventDefault();$('dropzone').classList.add('drag')};$('dropzone').ondragleave=()=>$('dropzone').classList.remove('drag');$('dropzone').ondrop=e=>{e.preventDefault();$('dropzone').classList.remove('drag');if(e.dataTransfer.files.length)addFiles(e.dataTransfer.files)};$('demoBtn').onclick=demo;$('clearBtn').onclick=clearProject;$('deleteBtn').onclick=deleteShot;$('rotateBtn').onclick=()=>{let s=getShot();if(!s||busy||s.state==='processing')return;s.rotation=(s.rotation+90)%360;for(let key of ['corners','savedCorners'])if(s[key]){s[key]=s[key].map(([x,y])=>[1-y,x]);s[key].unshift(s[key].pop())}for(const key of ['manualBoundary','savedBoundary'])if(s[key])rotateBoundary(s[key]);cornerEdit=null;invalidate(s);renderAll();scheduleSave()};$('projectName').oninput=e=>{projectName=e.target.value||'Новый документ';renderMeta();scheduleSave()};for(let k of Object.keys(settings)){$(k).onchange=e=>{settings[k]=e.target.type==='checkbox'?e.target.checked:e.target.value;if(k==='enhance'){for(let s of shots)invalidate(s)}if(k==='filterHeaders')applyFilters();if(k==='direction'){for(let s of shots)if(s.results?.length===2){s.results=orderBook(s,s.results.slice().sort((a,b)=>a.region.x-b.region.x));}}scheduleSave();renderMeta();if(tab==='review')renderReview()}};$('processBtn').onclick=$('quickProcess').onclick=()=>exportFormat('pdf');$('cancelBtn').onclick=()=>{cancelled=true;$('cancelBtn').disabled=true;$('progressText').textContent='Остановка после текущего шага…'};$('helpBtn').onclick=()=>$('helpDialog').showModal();$('closeHelp').onclick=$('closeHelp2').onclick=()=>$('helpDialog').close();$('storageBtn').onclick=()=>{document.querySelector('[name="provider"][value="'+cloudProvider+'"]').checked=true;$('storageDialog').showModal();loadGIS().catch(()=>{})};$('closeStorage').onclick=()=>$('storageDialog').close();$('chooseCloud').onclick=configureCloud;$('backupBtn').onclick=backup;$('restoreBtn').onclick=()=>$('restoreInput').click();$('restoreInput').onchange=e=>{let f=e.target.files[0];e.target.value='';restore(f)};qa('[data-export]').forEach(b=>b.onclick=()=>exportFormat(b.dataset.export));$('addText').onclick=()=>{let p=getResult();if(p){p.blocks.push({id:uid(),type:'text',text:'',box:{x:0,y:1,w:1,h:0},excluded:false});scheduleSave();renderBlocks(p)}};$('markFigure').onclick=()=>{marking=!marking;$('markFigure').textContent=marking?'Отменить выделение':'＋ Выделить рисунок';$('regionHint').textContent=marking?'Протяни рамку по исходной странице.':'Выдели область вручную при необходимости.'};let cv=$('resultCanvas');cv.onpointerdown=e=>{if(!marking)return;cv.setPointerCapture(e.pointerId);dragStart=point(e);displaySelection({x:dragStart.x,y:dragStart.y,w:0,h:0})};cv.onpointermove=e=>{if(dragStart)displaySelection(selectionBox(dragStart,point(e)))};cv.onpointercancel=()=>{dragStart=null;show($('selectionRect'),false)};cv.onpointerup=e=>{if(!dragStart)return;let b=selectionBox(dragStart,point(e));dragStart=null;show($('selectionRect'),false);if(b.w>.02&&b.h>.02){let p=getResult(),block={id:uid(),type:'image',box:b,excluded:false};let at=p.blocks.findIndex(x=>x.box.y>b.y);p.blocks.splice(at<0?p.blocks.length:at,0,block);marking=false;$('markFigure').textContent='＋ Выделить рисунок';$('regionHint').textContent='Иллюстрация добавлена. Можно переместить её в списке.';scheduleSave();renderBlocks(p)}};$('aiRepairBtn').onclick=aiRepair}
+function bind(){qa('[data-tab]').forEach(b=>b.onclick=()=>switchTab(b.dataset.tab));$('cameraBtn').onclick=cameraStart;$('closeCamera').onclick=()=>{if(!cameraFinishing)$('cameraDialog').close()};$('cameraDialog').addEventListener('cancel',e=>{if(cameraFinishing)e.preventDefault()});$('cameraDialog').addEventListener('close',cameraStop);$('captureBtn').onclick=takePhoto;$('cameraDone').onclick=finishCameraPDF;$('nativeCamera').onclick=()=>{if(cameraFinishing||capturePending)return;$('cameraDialog').close();$('cameraInput').click()};$('importBtn').onclick=$('emptyImport').onclick=()=>$('fileInput').click();$('folderBtn').onclick=()=>$('folderInput').click();for(let id of ['fileInput','folderInput','cameraInput'])$(id).onchange=async e=>{let fs=Array.from(e.target.files);e.target.value='';await addFiles(fs)};$('dropzone').ondragover=e=>{e.preventDefault();$('dropzone').classList.add('drag')};$('dropzone').ondragleave=()=>$('dropzone').classList.remove('drag');$('dropzone').ondrop=e=>{e.preventDefault();$('dropzone').classList.remove('drag');if(e.dataTransfer.files.length)addFiles(e.dataTransfer.files)};$('demoBtn').onclick=demo;$('clearBtn').onclick=clearProject;$('deleteBtn').onclick=deleteShot;$('rotateBtn').onclick=()=>{let s=getShot();if(!s||busy||s.state==='processing')return;s.rotation=(s.rotation+90)%360;s.manualRotation=true;for(let key of ['corners','savedCorners'])if(s[key]){s[key]=s[key].map(([x,y])=>[1-y,x]);s[key].unshift(s[key].pop())}for(const key of ['manualBoundary','savedBoundary'])if(s[key])rotateBoundary(s[key]);cornerEdit=null;invalidate(s);renderAll();scheduleSave()};$('projectName').oninput=e=>{projectName=e.target.value||'Новый документ';renderMeta();scheduleSave()};for(let k of Object.keys(settings)){$(k).onchange=e=>{settings[k]=e.target.type==='checkbox'?e.target.checked:e.target.value;if(k==='enhance'){for(let s of shots)invalidate(s)}if(k==='filterHeaders')applyFilters();if(k==='direction'){for(let s of shots)if(s.results?.length===2){s.results=orderBook(s,s.results.slice().sort((a,b)=>a.region.x-b.region.x));}}scheduleSave();renderMeta();if(tab==='review')renderReview()}};$('processBtn').onclick=$('quickProcess').onclick=()=>exportFormat('pdf');$('cancelBtn').onclick=()=>{cancelled=true;$('cancelBtn').disabled=true;$('progressText').textContent='Остановка после текущего шага…'};$('helpBtn').onclick=()=>$('helpDialog').showModal();$('closeHelp').onclick=$('closeHelp2').onclick=()=>$('helpDialog').close();$('storageBtn').onclick=()=>{document.querySelector('[name="provider"][value="'+cloudProvider+'"]').checked=true;$('storageDialog').showModal();loadGIS().catch(()=>{})};$('closeStorage').onclick=()=>$('storageDialog').close();$('chooseCloud').onclick=configureCloud;$('backupBtn').onclick=backup;$('restoreBtn').onclick=()=>$('restoreInput').click();$('restoreInput').onchange=e=>{let f=e.target.files[0];e.target.value='';restore(f)};qa('[data-export]').forEach(b=>b.onclick=()=>exportFormat(b.dataset.export));$('addText').onclick=()=>{let p=getResult();if(p){p.blocks.push({id:uid(),type:'text',text:'',box:{x:0,y:1,w:1,h:0},excluded:false});scheduleSave();renderBlocks(p)}};$('markFigure').onclick=()=>{marking=!marking;$('markFigure').textContent=marking?'Отменить выделение':'＋ Выделить рисунок';$('regionHint').textContent=marking?'Протяни рамку по исходной странице.':'Выдели область вручную при необходимости.'};let cv=$('resultCanvas');cv.onpointerdown=e=>{if(!marking)return;cv.setPointerCapture(e.pointerId);dragStart=point(e);displaySelection({x:dragStart.x,y:dragStart.y,w:0,h:0})};cv.onpointermove=e=>{if(dragStart)displaySelection(selectionBox(dragStart,point(e)))};cv.onpointercancel=()=>{dragStart=null;show($('selectionRect'),false)};cv.onpointerup=e=>{if(!dragStart)return;let b=selectionBox(dragStart,point(e));dragStart=null;show($('selectionRect'),false);if(b.w>.02&&b.h>.02){let p=getResult(),block={id:uid(),type:'image',box:b,excluded:false};let at=p.blocks.findIndex(x=>x.box.y>b.y);p.blocks.splice(at<0?p.blocks.length:at,0,block);marking=false;$('markFigure').textContent='＋ Выделить рисунок';$('regionHint').textContent='Иллюстрация добавлена. Можно переместить её в списке.';scheduleSave();renderBlocks(p)}};$('aiRepairBtn').onclick=aiRepair}
 function move(d){toast("Порядок съёмки зафиксирован.")}
 // Persistent capture queue and conservative resource control.
 const BASE_LIMIT=200, HARD_LIMIT=300, MB=1024*1024, running=new Map();
@@ -937,7 +1008,7 @@ async function extendBatch(){if(batchLimit!==BASE_LIMIT||shots.length<BASE_LIMIT
 async function replaceShot(id,f){let i=shots.findIndex(s=>s.id===id),old=shots[i];if(!old||old.state==='processing'||adding||capturePending||busy)return;if(!await checkSpace(f.size*2+4*MB))return;adding=true;let newId=uid(),c;try{c=drawScaled(await loadImage(f),300);await dbPut('images',newId,f);let fresh={...old,pdfPage:null,id:newId,name:f.name||old.name,size:f.size,type:f.type||'image/jpeg',thumb:c.toDataURL('image/jpeg',.7),rotation:0,savedCorners:null,corners:null,manualBoundary:null,savedBoundary:null,fullFrame:false,geometry:null,edgeUncertain:false,results:[],imageVersion:0,ocrGeometry:0,ocrState:null,state:'queued',error:''};shots[i]=fresh;try{await saveCheckpoint()}catch(e){shots[i]=old;await dbDelete('images',newId).catch(()=>{});throw e}selected=newId;activeResult=null;await dbDelete('images',id).catch(()=>{});await deleteProcessed(old);if(cloudProvider==='gdrive'&&driveMode==='api')enqueueCloud(fresh);toast('Снимок заменён без изменения номера.')}catch(e){resourceNotice('Пересъёмка не сохранена: '+e.message)}finally{if(c)c.width=c.height=1;adding=false;renderAll();pump()}}
 const RETRY_MS=60000, MAX_RETRIES=3;
 async function retryDrive(fn,wait=ms=>new Promise(r=>setTimeout(r,ms))){let last;for(let i=0;i<=MAX_RETRIES;i++){try{return await fn()}catch(e){last=e;if(i<MAX_RETRIES){$('cloudStatus').textContent='Локальная копия сохранена. Повтор '+(i+1)+'/'+MAX_RETRIES+' через 60 секунд.';await wait(RETRY_MS)}}}throw last}
-const APP_VERSION='3.7.3';
+const APP_VERSION='3.7.4';
 function compareVersions(a,b){const av=String(a).split('.').map(Number),bv=String(b).split('.').map(Number);for(let i=0;i<Math.max(av.length,bv.length);i++){let diff=(av[i]||0)-(bv[i]||0);if(diff)return Math.sign(diff)}return 0}
 async function latestRelease(){const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),10000);try{const r=await fetch('./release.json',{cache:'no-store',signal:controller.signal});if(!r.ok)throw Error('Сервер обновлений недоступен');const v=(await r.json()).version;if(typeof v!=='string'||!/^\d+\.\d+(?:\.\d+)?$/.test(v))throw Error('Не удалось проверить номер версии');return v}finally{clearTimeout(timer)}}
 let lastReleaseCheck=0;

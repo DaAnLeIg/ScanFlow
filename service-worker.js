@@ -1,7 +1,7 @@
 // App-shell cache only: do not cache camera images, user documents, OAuth or remote OCR.
 const PREFIX = 'scanflow-shell-';
-const CACHE = PREFIX + '3.7.3-pwa1';
-const FILES = ['./index.html','./style.css?v=3.7.3','./app.js?v=3.7.3','./geometry.js?v=3.7.3','./geometry-worker.js?v=3.7.3','./export.js?v=3.7.3','./manifest.webmanifest','./icons/icon-192.png','./icons/icon-512.png'];
+const CACHE = PREFIX + '3.7.4-pwa1';
+const FILES = ['./index.html','./style.css?v=3.7.4','./app.js?v=3.7.4','./geometry.js?v=3.7.4','./geometry-worker.js?v=3.7.4','./export.js?v=3.7.4','./manifest.webmanifest','./icons/icon-192.png','./icons/icon-512.png'];
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(FILES)));
 });
@@ -16,6 +16,11 @@ self.addEventListener('fetch', event => {
   if (url.origin !== self.location.origin || !url.href.startsWith(self.registration.scope)) return;
   const navigation = req.mode === 'navigate';
   const isShell = FILES.some(path => new URL(path, self.registration.scope).href === url.href);
+  const isOrientationAsset = ['ocr/tesseract.min.js','ocr/worker.min.js','ocr/tesseract-core.js','ocr/tesseract-core.wasm','ocr/lang/osd.traineddata.gz'].some(path=>new URL(path,self.registration.scope).href===url.href);
+  if (isOrientationAsset) {
+    event.respondWith((async()=>{const cache=await caches.open('scanflow-orientation-tess7-v1');const saved=await cache.match(req);if(saved)return saved;const response=await fetch(req);if(response.ok)await cache.put(req,response.clone()).catch(()=>{});return response})());
+    return
+  }
   if (!navigation && !isShell) return;
   event.respondWith((async () => {
     const cache = await caches.open(CACHE);

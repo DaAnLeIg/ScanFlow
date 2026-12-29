@@ -140,10 +140,10 @@ console.log('PASS: PDF atomic success/rollback, confidence preservation, single 
   if(!image||String(new Uint8Array(await image.arrayBuffer()))!=='255,216,255,217')throw Error('invalid thumbnail '+name)
  }
  })()`,box);
- console.log('3.7.5: PDF and ZIP cover extraction passed');
+ console.log('3.7.6: PDF and ZIP cover extraction passed');
 })().catch(e=>{console.error(e);process.exitCode=1});
 
-// 3.7.5: local calendar date and 24-hour time; cross-project collisions.
+// 3.7.6: local calendar date and 24-hour time; cross-project collisions.
 (async()=>{
  const box=vm.createContext({console,Date,document:{},Blob,URL});
  vm.runInContext(code,box);

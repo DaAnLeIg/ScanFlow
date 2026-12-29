@@ -83,3 +83,6 @@
 /* Public beta: keep the existing visual identity, fit version and viewer controls on narrow screens. */
 .header .brand>span:last-child{min-width:0}.version{white-space:nowrap;display:inline-block;line-height:1.25}.header .brand-icon{flex:none}.viewer-bar .btn{min-height:44px}.nav-count{display:none}.help-content a{color:var(--teal-dark);text-underline-offset:3px}
 @media(max-width:450px){.header .brand>span:last-child{white-space:nowrap;line-height:1.05}.header .version{display:block;font-size:10px;letter-spacing:0;margin-top:3px}.viewer-bar{gap:6px;padding:6px 8px}.viewer-bar .btn{padding:5px 8px}.viewer-zoom{justify-content:center}.camera-contour-status{white-space:normal;max-width:92%}}
+
+/* 3.7.6: the new original ScanFlow branding also appears in the app header. */
+.header .brand-logo{width:32px;height:32px;border-radius:23%;object-fit:contain;box-shadow:0 1px 6px #071e1933;display:block;flex:none}

@@ -465,7 +465,28 @@ function detectRGBA(data,w,h,fast=false){
  if(!model){model=segmentSheet(p.g,p.w,p.h)}
  return model
 }
-function sizeFor(model,w,h){const q=model.quad.map(([x,y])=>[x*w,y*h]);if(!model.curved)return [Math.max(1,Math.round((distance(q[0],q[1])+distance(q[3],q[2]))/2)),Math.max(1,Math.round((distance(q[0],q[3])+distance(q[1],q[2]))/2))];const map=mapFor(model);function length(horizontal,at){let prev=null,n=0;for(let i=0;i<=40;i++){let [x,y]=horizontal?map(i/40,at):map(at,i/40),point=[x*w,y*h];if(prev)n+=distance(prev,point);prev=point}return n}return [Math.round((length(true,0)+2*length(true,.5)+length(true,1))/4),Math.round((length(false,0)+2*length(false,.5)+length(false,1))/4)]}
+
+function metricAspect(model,w,h){
+ if(!model||model.curved||model.partial||model.textOnly||model.polygon||!model.quad||model.quad.some(p=>p.some(v=>v<.01||v>.99)))return null;
+ const [[x0,y0],[x1,y1],[x2,y2],[x3,y3]]=model.quad.map(([x,y])=>[(x-.5)*(w-1),(y-.5)*(h-1)]);
+ const dx1=x1-x2,dx2=x3-x2,dx3=x0-x1+x2-x3,dy1=y1-y2,dy2=y3-y2,dy3=y0-y1+y2-y3,det=dx1*dy2-dx2*dy1;
+ if(Math.abs(det)<1e-6)return null;
+ const p=(dx3*dy2-dx2*dy3)/det,q=(dx1*dy3-dx3*dy1)/det;
+ if(Math.abs(p*q)<.018)return null;
+ const ax=x1-x0+p*x1,ay=y1-y0+p*y1,bx=x3-x0+q*x3,by=y3-y0+q*y3;
+ const f2=-(ax*bx+ay*by)/(p*q),long=Math.max(w,h);
+ if(!(f2>(.45*long)**2&&f2<(2.2*long)**2))return null;
+ const ratio=Math.sqrt((ax*ax+ay*ay+f2*p*p)/(bx*bx+by*by+f2*q*q));
+ return Number.isFinite(ratio)&&ratio>=.22&&ratio<=4.5?ratio:null
+}
+
+function sizeFor(model,w,h){const q=model.quad.map(([x,y])=>[x*w,y*h]);if(!model.curved){
+ const W=Math.max(1,(distance(q[0],q[1])+distance(q[3],q[2]))/2),H=Math.max(1,(distance(q[0],q[3])+distance(q[1],q[2]))/2);
+ const ratio=metricAspect(model,w,h),factor=ratio?ratio/(W/H):1;
+ // Preserve pixel area and keep the correction bounded when calibration is uncertain.
+ if(ratio&&factor>.55&&factor<1.85)return [Math.max(1,Math.round(Math.sqrt(W*H*ratio))),Math.max(1,Math.round(Math.sqrt(W*H/ratio)))];
+ return [Math.round(W),Math.round(H)]
+ }const map=mapFor(model);function length(horizontal,at){let prev=null,n=0;for(let i=0;i<=40;i++){let [x,y]=horizontal?map(i/40,at):map(at,i/40),point=[x*w,y*h];if(prev)n+=distance(prev,point);prev=point}return n}return [Math.round((length(true,0)+2*length(true,.5)+length(true,1))/4),Math.round((length(false,0)+2*length(false,.5)+length(false,1))/4)]}
 function resample(src,w,h,ow,oh,map){
  let dst=new Uint8ClampedArray(ow*oh*4);
  for(let y=0;y<oh;y++)for(let x=0;x<ow;x++){
@@ -582,8 +603,8 @@ function process(data,w,h,opts={}){
  const max=opts.max||2600,custom=opts.manualBoundary?manualBoundaryModel(opts.manualBoundary):null,manual=!!custom||Array.isArray(opts.corners)&&quadArea(opts.corners)>.01,model=opts.fullFrame?null:custom||(manual?{quad:opts.corners,curved:false}:detectRGBA(data,w,h)||textFrame(grayscale(data,w,h,480))),mapping=model&&mapFor(model);
  if(opts.manualBoundary&&!custom)throw Error('Проверь ручной контур');
  if(opts.corners&&(!manual||!mapping))throw Error('Проверь ручные границы страницы');
- let width=w,height=h,pixels=data,status={partial:!!model?.partial,inferred:!!model?.inferred,textOnly:!!model?.textOnly,edges:!!mapping&&!model.textOnly,manual:!!manual&&!opts.fullFrame,fullFrame:!!opts.fullFrame,refined:!!model?.refined,hough:!!model?.hough,chromatic:!!model?.chromatic,rotated:!!model?.rotated,curvature:model?.curved&&!!mapping?'contour':'not-confirmed',textWarp:'not-confirmed',quad:mapping?model.quad:null,outline:mapping?outline(model):null,visible:mapping?visibleOutline(model):null,segmented:!!model?.segmented};
- if(mapping){[width,height]=sizeFor(model,w,h);let k=Math.min(1,max/Math.max(width,height));width=Math.max(1,Math.round(width*k));height=Math.max(1,Math.round(height*k));pixels=resample(data,w,h,width,height,model.polygon?(u,v)=>{const p=mapping(u,v);return polygonContains(model.polygon,...p)?p:[-2,-2]}:mapping)}
+ let width=w,height=h,pixels=data,sourceMap=(u,v)=>[u,v],status={partial:!!model?.partial,inferred:!!model?.inferred,textOnly:!!model?.textOnly,edges:!!mapping&&!model.textOnly,manual:!!manual&&!opts.fullFrame,fullFrame:!!opts.fullFrame,refined:!!model?.refined,hough:!!model?.hough,chromatic:!!model?.chromatic,rotated:!!model?.rotated,curvature:model?.curved&&!!mapping?'contour':'not-confirmed',textWarp:'not-confirmed',quad:mapping?model.quad:null,outline:mapping?outline(model):null,visible:mapping?visibleOutline(model):null,segmented:!!model?.segmented};
+ if(mapping){[width,height]=sizeFor(model,w,h);let k=Math.min(1,max/Math.max(width,height));width=Math.max(1,Math.round(width*k));height=Math.max(1,Math.round(height*k));sourceMap=model.polygon?(u,v)=>{const p=mapping(u,v);return polygonContains(model.polygon,...p)?p:[-2,-2]}:mapping;pixels=resample(data,w,h,width,height,sourceMap)}
  if(!opts.fullFrame&&width>100&&height>100){
  let p=grayscale(pixels,width,height,600);
  // A sheet can be photographed sideways. Measure the baselines after
@@ -591,7 +612,7 @@ function process(data,w,h,opts={}){
  const angle=manual||opts.rotation||model?.textOnly?null:textAngle(p.g,p.w,p.h);
  if(angle!=null&&Math.abs(angle)>73){
   const turn=angle>0?((u,v)=>[1-v,u]):((u,v)=>[v,1-u]);
-  pixels=resample(pixels,width,height,height,width,turn);
+  const previousMap=sourceMap;sourceMap=(u,v)=>previousMap(...turn(u,v));pixels=resample(data,w,h,height,width,sourceMap);
   [width,height]=[height,width];status.rotated=true;p=grayscale(pixels,width,height,600)
  }
  let warp=estimateWarp(p.g,p.w,p.h)||estimateWarp(p.g,p.w,p.h,true);
@@ -599,10 +620,10 @@ function process(data,w,h,opts={}){
   const bend=warp.bands.map(row=>Math.max(...row.map((d,i)=>Math.abs(d-row[0]-(row[8]-row[0])*i/8))));
   status.baselineBend=median(bend);status.textCurved=status.baselineBend*p.h>2;
  }
- if(warp){status.textWarp=warp.flat?'flat':'corrected';if(!warp.flat){let valid=true;for(let x=0;x<=12;x++)for(let y=0;y<=30;y++){let u=x/12,v=y/31,a=v+warpOffset(warp,u,v),b=v+1/31+warpOffset(warp,u,v+1/31);if(a<-.0001||b>1.0001||b-a<.012)valid=false}if(valid)pixels=resample(pixels,width,height,width,height,(u,v)=>[u,v+warpOffset(warp,u,v)]);else status.textWarp='not-confirmed'}}}
+ if(warp){status.textWarp=warp.flat?'flat':'corrected';if(!warp.flat){let valid=true;for(let x=0;x<=12;x++)for(let y=0;y<=30;y++){let u=x/12,v=y/31,a=v+warpOffset(warp,u,v),b=v+1/31+warpOffset(warp,u,v+1/31);if(a<-.0001||b>1.0001||b-a<.012)valid=false}if(valid)pixels=resample(data,w,h,width,height,(u,v)=>sourceMap(u,v+warpOffset(warp,u,v)));else status.textWarp='not-confirmed'}}}
  improve(pixels,width,height,opts.enhance||'smart');
  return {data:pixels,w:width,h:height,status,layout:a4Layout(width,height,max)}
 }
-return{clipPolygon,visibleOutline,validPolygon,manualBoundaryModel,segmentSheet,partialSheet,textAngle,grayscale,detect,houghModel,detectRGBA,mapFor,outline,quadArea,homography,resample,estimateWarp,warpOffset,improve,a4Layout,process};
+return{metricAspect,clipPolygon,visibleOutline,validPolygon,manualBoundaryModel,segmentSheet,partialSheet,textAngle,grayscale,detect,houghModel,detectRGBA,mapFor,outline,quadArea,homography,resample,estimateWarp,warpOffset,improve,a4Layout,process};
 });
 

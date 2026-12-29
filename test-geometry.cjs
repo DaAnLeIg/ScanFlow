@@ -191,3 +191,14 @@ console.log('3.6.4: rotation, occlusion, off-frame margins and text-only warp pa
  assert.ok(model&&model.segmented,'strong perspective segmentation fallback');
  assert.ok(q.every(v=>model.quad.some(p=>Math.hypot(p[0]-v[0],p[1]-v[1])<.045)),'strong perspective corners');
 }
+
+// Recover actual rectangle proportions under combined pitch/yaw, without forcing A4.
+{
+ const w=1200,h=1600,f=1250,r=.71,theta=.45,phi=.55,c=Math.cos(theta),s=Math.sin(theta),C=Math.cos(phi),S=Math.sin(phi);
+ const project=(u,v)=>{const x=(u-.5)*r,y=v-.5,z=2.1-S*x+C*s*y;return [.5+f*(C*x+S*s*y)/z/(w-1),.5+f*c*y/z/(h-1)]};
+ const q=[[0,0],[1,0],[1,1],[0,1]].map(p=>project(...p));
+ const recovered=G.metricAspect({quad:q},w,h);
+ assert.ok(recovered&&Math.abs(recovered-r)<.002,'metric ratio: '+recovered);
+ assert.equal(G.metricAspect({quad:q,partial:true},w,h),null);
+ assert.equal(G.metricAspect({quad:q,curved:true},w,h),null);
+}

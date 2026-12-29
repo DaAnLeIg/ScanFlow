@@ -104,7 +104,7 @@ function regions(s){return [{x:0,y:0,w:1,h:1,part:'whole'}]}
 async function geometryPixels(c,opts){
  const w=c.width,h=c.height,read=()=>c.getContext('2d',{willReadFrequently:true}).getImageData(0,0,w,h).data;
  if(typeof Worker==='function')try{
-  return await new Promise((resolve,reject)=>{let worker=new Worker('./geometry-worker.js?v=3.7.1'),timer,finish=(err,r)=>{clearTimeout(timer);worker.terminate();err?reject(err):resolve(r)};
+  return await new Promise((resolve,reject)=>{let worker=new Worker('./geometry-worker.js?v=3.7.2'),timer,finish=(err,r)=>{clearTimeout(timer);worker.terminate();err?reject(err):resolve(r)};
     timer=setTimeout(()=>finish(Error('Превышено время обработки')),90000);
     worker.onmessage=e=>finish(e.data.error?Error(e.data.error):null,e.data);
     worker.onerror=e=>finish(Error(e.message||'Ошибка рабочего потока'));
@@ -185,7 +185,7 @@ async function renderPreview(){
  const cv=$('previewCanvas');cv.classList.toggle('boundary-edit',!!cornerEdit);
  try{
   if(cornerEdit?.source&&cornerEdit.id===s.id){cv.dataset.shot=s.id;cv.width=cornerEdit.source.width;cv.height=cornerEdit.source.height;paintBoundary();return}
-  const c=original?await baseCanvas(s,1100):await pageCanvas(s,regions(s)[0],true,1100);
+  const c=original?await baseCanvas(s,1500):await pageCanvas(s,regions(s)[0],true,1800);
   if(token!==previewRun){c.width=c.height=1;return}
   cv.dataset.shot=s.id;cv.width=c.width;cv.height=c.height;
   if(cornerEdit&&cornerEdit.id===s.id){
@@ -255,7 +255,7 @@ let contourWorker=null,contourTimer=null,contourGeneration=0;
 function stopContourPreview(){contourGeneration++;clearTimeout(contourTimer);contourWorker?.terminate();contourWorker=null;let cv=$('cameraOverlay');if(cv)cv.getContext('2d').clearRect(0,0,cv.width,cv.height)}
 function startContourPreview(){
  stopContourPreview();if(typeof Worker!=='function')return;let generation=contourGeneration,video=$('cameraVideo'),overlay=$('cameraOverlay'),label=$('cameraContourStatus');let sample=newCanvas(400,300);
- try{contourWorker=new Worker('./geometry-worker.js?v=3.7.1')}catch{return}let schedule=()=>{if(generation===contourGeneration&&cameraStream)contourTimer=setTimeout(tick,700)};
+ try{contourWorker=new Worker('./geometry-worker.js?v=3.7.2')}catch{return}let schedule=()=>{if(generation===contourGeneration&&cameraStream)contourTimer=setTimeout(tick,700)};
  let tick=()=>{if(!cameraStream||generation!==contourGeneration)return;if(capturePending||!video.videoWidth||resourceBlocked){schedule();return}let k=400/Math.max(video.videoWidth,video.videoHeight);sample.width=Math.max(1,Math.round(video.videoWidth*k));sample.height=Math.max(1,Math.round(video.videoHeight*k));let ctx=sample.getContext('2d',{willReadFrequently:true});ctx.drawImage(video,0,0,sample.width,sample.height);let data=ctx.getImageData(0,0,sample.width,sample.height).data;try{contourWorker.postMessage({id:generation,data,w:sample.width,h:sample.height,detectOnly:true},[data.buffer])}catch{schedule()}};
  contourWorker.onmessage=e=>{if(generation!==contourGeneration)return;let model=e.data.model,ctx=overlay.getContext('2d');overlay.width=sample.width;overlay.height=sample.height;if(model){let map=ScanGeometry.mapFor(model);if(map){ctx.strokeStyle='#fff';ctx.shadowColor='#111';ctx.shadowBlur=3;ctx.fillStyle=ctx.strokeStyle;ctx.lineWidth=1.6;ctx.beginPath();let path=ScanGeometry.visibleOutline(model);path.forEach(([x,y],i)=>i?ctx.lineTo(x*overlay.width,y*overlay.height):ctx.moveTo(x*overlay.width,y*overlay.height));ctx.closePath();ctx.stroke();for(let [x,y] of ScanGeometry.clipPolygon(model.quad)){ctx.beginPath();ctx.arc(x*overlay.width,y*overlay.height,2.6,0,Math.PI*2);ctx.fill()}}label.textContent=model.partial?'Часть поля за кадром · проверь текст':model.curved?'Изгиб страницы':'Контур документа'}else{label.textContent='Поиск границ и строк';label.classList.remove('found')}schedule()};
  contourWorker.onerror=()=>{label.textContent='Контур проверяется после снимка';stopContourPreview()};tick()
@@ -703,8 +703,79 @@ async function filePage(blob,name,key,max){
  }
  return c
 }
+
+ // Viewer reads only the requested stored JPEG. Older PDF blobs are indexed without
+ // rendering all pages or writing temporary files; no network or OCR is involved.
+ async function savedPageSource(record,key){
+  if(archiveRecord(record)){
+   const parts=record.index.parts;
+   return {count:parts.length,read:async n=>{const p=parts[n];if(!p)throw Error('Номер страницы вне диапазона');const b=await dbGet('images',p.key);if(!b||b.size!==p.size)throw Error('Страница отсутствует');return b}}
+  }
+  const {images}=await legacyArchive(record,key);
+  return {count:images.length,read:async n=>{if(!images[n])throw Error('Номер страницы вне диапазона');return images[n][1]}}
+ }
+ let viewerRun=0,viewerState=null;
+ function releaseViewerCanvas(){const body=$('firstPageBody');for(const c of body.querySelectorAll('canvas'))c.width=c.height=1;body.replaceChildren()}
+ function viewerControls(state){
+  const n=state?.count||0,p=state?.page||0;
+  $('viewerBar').hidden=!state;
+  $('viewerPage').value=n?p+1:'';
+  $('viewerPage').max=String(n||1);
+  $('viewerTotal').textContent=' / '+n;
+  $('viewerPrev').disabled=!n||p<=0;$('viewerNext').disabled=!n||p>=n-1;
+  $('viewerZoomOut').disabled=!n||state.zoom<=1;$('viewerZoomIn').disabled=!n||state.zoom>=3;
+  $('viewerZoomReset').textContent=Math.round((state?.zoom||1)*100)+'%';
+ }
+ function viewerLayout(reset=false){
+  const s=viewerState,body=$('firstPageBody'),c=body.querySelector('canvas');
+  if(!s||!c)return;
+  const w=Math.max(1,body.clientWidth-24),h=Math.max(1,body.clientHeight-24);
+  const fit=Math.min(w/c.width,h/c.height,1);
+  c.style.width=Math.round(c.width*fit*s.zoom)+'px';c.style.height=Math.round(c.height*fit*s.zoom)+'px';
+  if(reset){body.scrollTop=0;body.scrollLeft=0}
+  viewerControls(s)
+ }
+ async function viewerPage(n){
+  const s=viewerState;if(!s||!s.count)return;
+  s.page=Math.max(0,Math.min(s.count-1,Math.trunc(n)||0));const token=++viewerRun;
+  viewerControls(s);releaseViewerCanvas();$('viewerMessage').textContent='Открываю страницу…';
+  try{
+   const blob=await s.read(s.page);if(token!==viewerRun||viewerState!==s)return;
+   const canvas=await coverCanvas(blob,3508);
+   if(token!==viewerRun||viewerState!==s){canvas.width=canvas.height=1;return}
+   $('firstPageBody').append(canvas);$('viewerMessage').textContent='';viewerLayout(true)
+  }catch(e){if(token===viewerRun)$('viewerMessage').textContent=e.message||'Не удалось открыть страницу'}
+ }
+ function setupViewer(name){
+  const d=$('firstPageDialog');++viewerRun;viewerState=null;releaseViewerCanvas();
+  $('firstPageTitle').textContent=name;$('viewerMessage').textContent='';viewerControls(null);
+  d.onclose=()=>{++viewerRun;viewerState=null;releaseViewerCanvas();$('viewerMessage').textContent='';viewerControls(null)};
+  if(!d.open)d.showModal();
+ }
+ async function openSavedPDF(record,name,key){
+  setupViewer(name);const token=viewerRun;$('viewerMessage').textContent='Открываю документ…';
+  try{const source=await savedPageSource(record,key);if(token!==viewerRun||!$('firstPageDialog').open)return;
+   if(!source.count)throw Error('Документ пуст');viewerState={...source,page:0,zoom:1};await viewerPage(0)
+  }catch(e){if(token===viewerRun)$('viewerMessage').textContent=e.message||'Не удалось открыть PDF'}
+ }
+ function bindDocumentViewer(){
+  $('viewerPrev').onclick=()=>viewerPage(viewerState.page-1);
+  $('viewerNext').onclick=()=>viewerPage(viewerState.page+1);
+  $('viewerPage').onchange=e=>{if(viewerState)viewerPage(Number(e.target.value)-1)};
+  $('viewerPage').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();e.target.blur()}};
+  function zoom(delta){if(!viewerState)return;viewerState.zoom=Math.max(1,Math.min(3,viewerState.zoom+delta));viewerLayout()}
+  $('viewerZoomIn').onclick=()=>zoom(.5);$('viewerZoomOut').onclick=()=>zoom(-.5);
+  $('viewerZoomReset').onclick=()=>{if(viewerState){viewerState.zoom=1;viewerLayout(true)}};
+  const d=$('firstPageDialog'),body=$('firstPageBody');let touch=null;
+  body.addEventListener('touchstart',e=>{touch=e.touches.length===1&&viewerState?.zoom===1?[e.touches[0].clientX,e.touches[0].clientY]:null},{passive:true});
+  body.addEventListener('touchcancel',()=>touch=null,{passive:true});
+  body.addEventListener('touchend',e=>{if(!touch||!viewerState||viewerState.zoom!==1)return;const p=e.changedTouches[0],dx=p.clientX-touch[0],dy=p.clientY-touch[1];touch=null;if(Math.abs(dx)>55&&Math.abs(dx)>1.6*Math.abs(dy))viewerPage(viewerState.page+(dx<0?1:-1))},{passive:true});
+  d.addEventListener('keydown',e=>{if(!viewerState||e.target===$('viewerPage'))return;if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();viewerPage(viewerState.page+(e.key==='ArrowRight'?1:-1))}});
+  window.addEventListener('resize',()=>{if(d.open)viewerLayout()})
+ }
+
 let fileRenderId=0,coverObserver,coverQueue=Promise.resolve();
-function prepareCover(button,render,name){
+function prepareCover(button,render,name,open=null){
  button.className='scan-cover';button.type='button';button.disabled=true;
  button.setAttribute('aria-label','Первая страница — '+name);button.textContent='…';
  button.loadCover=()=>{coverQueue=coverQueue.then(async()=>{
@@ -712,9 +783,9 @@ function prepareCover(button,render,name){
   const c=await render(190);if(!c)throw Error('preview');
   button.replaceChildren(c);button.disabled=false;
   button.onclick=async()=>{
+   if(open)return open();
    try{const page=await render(1450);if(!page||!button.isConnected)return;
-    const d=$('firstPageDialog');$('firstPageTitle').textContent=name;$('firstPageBody').replaceChildren(page);
-    d.onclose=()=>{$('firstPageBody').replaceChildren()};if(!d.open)d.showModal()
+    setupViewer(name);$('firstPageBody').append(page)
    }catch{toast('Не удалось открыть первую страницу',true)}
   }
  }).catch(()=>{button.textContent='▤';button.title='Предпросмотр недоступен'})};
@@ -738,8 +809,10 @@ async function renderFiles(){
    if(!confirm('Удалить локальную копию '+name+'?'))return;
    await deleteSavedExport(key);await renderFiles();await checkSpace();renderMeta()
   };
-  row.append(cover,label,download,cloud,del);root.append(row);
-  prepareCover(cover,max=>archiveRecord(blob)?dbGet('images',blob.index.parts[0].key).then(b=>coverCanvas(b,max)):filePage(blob,name,key,max),name)
+  const open=/\.pdf$/i.test(name)?()=>openSavedPDF(blob,name,key):null;
+  const view=make('button');view.className='btn primary';view.textContent='Открыть';view.onclick=()=>open?open():cover.click();
+  row.append(cover,label,view,download,cloud,del);root.append(row);
+  prepareCover(cover,max=>archiveRecord(blob)?dbGet('images',blob.index.parts[0].key).then(b=>coverCanvas(b,max)):filePage(blob,name,key,max),name,open)
  }
 }
 
@@ -826,7 +899,7 @@ async function extendBatch(){if(batchLimit!==BASE_LIMIT||shots.length<BASE_LIMIT
 async function replaceShot(id,f){let i=shots.findIndex(s=>s.id===id),old=shots[i];if(!old||old.state==='processing'||adding||capturePending||busy)return;if(!await checkSpace(f.size*2+4*MB))return;adding=true;let newId=uid(),c;try{c=drawScaled(await loadImage(f),300);await dbPut('images',newId,f);let fresh={...old,pdfPage:null,id:newId,name:f.name||old.name,size:f.size,type:f.type||'image/jpeg',thumb:c.toDataURL('image/jpeg',.7),rotation:0,savedCorners:null,corners:null,manualBoundary:null,savedBoundary:null,fullFrame:false,geometry:null,edgeUncertain:false,results:[],imageVersion:0,ocrGeometry:0,ocrState:null,state:'queued',error:''};shots[i]=fresh;try{await saveCheckpoint()}catch(e){shots[i]=old;await dbDelete('images',newId).catch(()=>{});throw e}selected=newId;activeResult=null;await dbDelete('images',id).catch(()=>{});await deleteProcessed(old);if(cloudProvider==='gdrive'&&driveMode==='api')enqueueCloud(fresh);toast('Снимок заменён без изменения номера.')}catch(e){resourceNotice('Пересъёмка не сохранена: '+e.message)}finally{if(c)c.width=c.height=1;adding=false;renderAll();pump()}}
 const RETRY_MS=60000, MAX_RETRIES=3;
 async function retryDrive(fn,wait=ms=>new Promise(r=>setTimeout(r,ms))){let last;for(let i=0;i<=MAX_RETRIES;i++){try{return await fn()}catch(e){last=e;if(i<MAX_RETRIES){$('cloudStatus').textContent='Локальная копия сохранена. Повтор '+(i+1)+'/'+MAX_RETRIES+' через 60 секунд.';await wait(RETRY_MS)}}}throw last}
-const APP_VERSION='3.7.1';
+const APP_VERSION='3.7.2';
 function compareVersions(a,b){const av=String(a).split('.').map(Number),bv=String(b).split('.').map(Number);for(let i=0;i<Math.max(av.length,bv.length);i++){let diff=(av[i]||0)-(bv[i]||0);if(diff)return Math.sign(diff)}return 0}
 async function latestRelease(){const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),10000);try{const r=await fetch('./release.json',{cache:'no-store',signal:controller.signal});if(!r.ok)throw Error('Сервер обновлений недоступен');const v=(await r.json()).version;if(typeof v!=='string'||!/^\d+\.\d+(?:\.\d+)?$/.test(v))throw Error('Не удалось проверить номер версии');return v}finally{clearTimeout(timer)}}
 let lastReleaseCheck=0;
@@ -847,5 +920,5 @@ async function refreshApp(){
  }catch(e){toast('Обновление не выполнено: '+(e.message||e),true)}
  finally{updating=false;button.disabled=false;displayUpdate(checkedVersion);pump()}
 }
-(async function init(){try{db=await dbOpen();let m=await dbGet('meta','project');if(m){appendSession=m.appendSession||null;shots=m.shots||[];batchLimit=shots.length>BASE_LIMIT||m.batchLimit===HARD_LIMIT?HARD_LIMIT:BASE_LIMIT;projectName=m.projectName||projectName;projectId=m.projectId||uid();mode='single';settings={...settings,...m.settings,sortNumbers:false};if(!m.v2)settings.enhance='smart';cloudProvider=m.cloudProvider||'local';cloudHandle=await dbGet('meta','cloud');if(cloudHandle)try{await openCloudDirectory(cloudHandle)}catch{};if(cloudProvider!=='local'&&!cloudFolder)$('storageInfo').textContent=providers[cloudProvider]+' · папка не подключена'}else{projectId=uid();await saveMeta(false)}selected=shots[0]?.id??null;for(let s of shots){normalizeShot(s);if(!s.pdfPage||s.pdfDirty)s.state='queued'}displayDraft();driveMode=cloudProvider==='gdrive'?'api':'folder';applyUISettings();bind();bindV2();$('updateBtn').onclick=refreshApp;checkRelease();document.addEventListener('visibilitychange',()=>{if(!document.hidden)checkRelease()});renderAll();pump();if(!m){$('storageDialog').showModal()}navigator.storage?.persist?.().catch(()=>{})}catch(e){toast('Не удалось открыть локальное хранилище: '+e.message,true);console.error(e)}})();
+(async function init(){try{db=await dbOpen();let m=await dbGet('meta','project');if(m){appendSession=m.appendSession||null;shots=m.shots||[];batchLimit=shots.length>BASE_LIMIT||m.batchLimit===HARD_LIMIT?HARD_LIMIT:BASE_LIMIT;projectName=m.projectName||projectName;projectId=m.projectId||uid();mode='single';settings={...settings,...m.settings,sortNumbers:false};if(!m.v2)settings.enhance='smart';cloudProvider=m.cloudProvider||'local';cloudHandle=await dbGet('meta','cloud');if(cloudHandle)try{await openCloudDirectory(cloudHandle)}catch{};if(cloudProvider!=='local'&&!cloudFolder)$('storageInfo').textContent=providers[cloudProvider]+' · папка не подключена'}else{projectId=uid();await saveMeta(false)}selected=shots[0]?.id??null;for(let s of shots){normalizeShot(s);if(!s.pdfPage||s.pdfDirty)s.state='queued'}displayDraft();driveMode=cloudProvider==='gdrive'?'api':'folder';applyUISettings();bind();bindV2();bindDocumentViewer();$('updateBtn').onclick=refreshApp;checkRelease();document.addEventListener('visibilitychange',()=>{if(!document.hidden)checkRelease()});renderAll();pump();if(!m){$('storageDialog').showModal()}navigator.storage?.persist?.().catch(()=>{})}catch(e){toast('Не удалось открыть локальное хранилище: '+e.message,true);console.error(e)}})();
 

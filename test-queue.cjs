@@ -94,16 +94,23 @@ console.log('PASS: PDF atomic success/rollback, confidence preservation, single 
  if(legacy.record.index.parts.length!==300)throw Error('legacy page count');
  const restored=new Blob([...legacy.record.index.parts.flatMap((p,i)=>[p.block,legacy.images[i][1]]),legacy.record.index.tail]);
  if(String(new Uint8Array(await restored.arrayBuffer()))!==String(new Uint8Array(await pdf.arrayBuffer())))throw Error('legacy byte equivalence');
+ const source=await savedPageSource(pdf,'export:old:legacy.pdf');
+ if(source.count!==300)throw Error('viewer count');
+ for(const n of [0,149,299])if(String(new Uint8Array(await (await source.read(n)).arrayBuffer()))!=='255,216,255,217')throw Error('viewer page '+n);
+ let reads=0;dbGet=async(store,key)=>{reads++;if(key!==index.parts[299].key)throw Error('viewer read wrong page');return jpeg};
+ const archive=await savedPageSource({kind:'scanflow-pdf-v1',index},'archive');
+ if(reads||archive.count!==300)throw Error('viewer eager load');
+ await archive.read(299);if(reads!==1)throw Error('viewer multiple reads');
  const zip=await zipFiles([['page-0001.jpg',jpeg]]);
  for(const [data,name] of [[pdf,'a.pdf'],[zip,'a.zip']]){
   let image=await firstRaster(data,name);
   if(!image||String(new Uint8Array(await image.arrayBuffer()))!=='255,216,255,217')throw Error('invalid thumbnail '+name)
  }
  })()`,box);
- console.log('3.7.1: PDF and ZIP cover extraction passed');
+ console.log('3.7.2: PDF and ZIP cover extraction passed');
 })().catch(e=>{console.error(e);process.exitCode=1});
 
-// 3.7.1: local calendar date and 24-hour time; cross-project collisions.
+// 3.7.2: local calendar date and 24-hour time; cross-project collisions.
 (async()=>{
  const box=vm.createContext({console,Date,document:{},Blob,URL});
  vm.runInContext(code,box);

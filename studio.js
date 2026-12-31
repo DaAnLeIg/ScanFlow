@@ -398,8 +398,8 @@ function mountStudio(){
  const batch=el4('div',null,'line4');batch.id='batchTools4';batch.hidden=true;
  const count=el4('strong');count.id='batchCount4';count.setAttribute('aria-live','polite');
  const download=act('Скачать',()=>runSelection(false)),del=act('Удалить',()=>runSelection(true));
- download.id='download4';del.id='delete4';$('move4').hidden=false;$('move4').textContent='Переместить';
- batch.append(count,act('Все',()=>{for(const box of qa('#savedFiles .pick4 input'))checked.add(box.value);selectionBar()}),act('Снять выбор',resetSelection),download,$('move4'),del);
+ download.id='download4';del.id='delete4';top.querySelector('#move4').hidden=false;top.querySelector('#move4').textContent='Переместить';
+ batch.append(count,act('Все',()=>{for(const box of qa('#savedFiles .pick4 input'))checked.add(box.value);selectionBar()}),act('Снять выбор',resetSelection),download,top.querySelector('#move4'),del);
  library.append(top,batch,$('savedFiles'),$('cameraBtn'));
  const layout=act('Сетка',()=>{grid=!grid;$('savedFiles').classList.toggle('grid4',grid);layout.innerHTML=icon(grid?'list':'grid');layout.setAttribute('aria-label',grid?'Список':'Сетка')},'grid');
  $('sort4').parentElement.append(layout);

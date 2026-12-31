@@ -6,6 +6,27 @@ p.setDefaultTimeout(35000);
 const errors=[];p.on('pageerror',e=>{console.error(e);errors.push(e)});
 const ev=s=>p.evaluate(s), wait=s=>p.waitForFunction(s),click=s=>p.click('#'+s);
 try{
+// Same origin, fresh profile. Leave a real 3.7.6 archive and an unfinished capture.
+const old=await b.newPage({serviceWorkers:'block'});
+await old.goto('http://localhost:8040/previous/');
+await old.waitForFunction(()=>document.getElementById('storageDialog').open);
+const legacy=await old.evaluate(async()=>{
+ storageDialog.close();paused=true;
+ const c=newCanvas(180,240),g=c.getContext('2d');g.fillStyle='white';g.fillRect(0,0,180,240);g.fillStyle='black';g.fillText('ScanFlow 376',20,60);
+ const f=new File([await canvasBlob(c)],'legacy.jpg',{type:'image/jpeg'});
+ await addFiles([f]);await storePage(shots[0],c,f);await commitArchive('legacy.pdf');
+ await addFiles([f]);await persistQueue();
+ const key=(await localExportKeys())[0],pdf=await readSavedExport(key);
+ return {id:shots[0].id,key,bytes:Array.from(new Uint8Array(await pdf.arrayBuffer()))}
+});
+await old.goto('http://localhost:8040/');
+await old.waitForFunction(()=>document.body.classList.contains('studio'));
+assert(await old.evaluate(async({id,key,bytes})=>{
+ const blob=await readSavedExport(key),now=new Uint8Array(await blob.arrayBuffer());
+ return shots[0]?.id===id && !!await dbGet('images',id) && now.length===bytes.length && now.every((v,i)=>bytes[i]===v)
+},legacy));
+await old.close();console.log('PASS: upgrade 3.7.6 preserves PDF bytes and unfinished source');
+
 await p.route('https://**',r=>r.abort());
 await p.goto('http://localhost:8040');await wait('document.body.classList.contains("studio")');
 for(const [width,height] of [[320,640],[360,760],[760,360],[768,1024],[1440,900]]){

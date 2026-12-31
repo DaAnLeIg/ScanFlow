@@ -198,3 +198,13 @@
 .studio #cameraDialog .camera-controls .done4{max-width:100%}
 .studio .sheet4 .action:has(svg:only-child){flex:none}
 .studio #helpDialog .help-content{overscroll-behavior:contain}
+.boot4 .shell,.boot4 .header{visibility:hidden}
+.studio #updateBtn{margin:0}
+.studio .sheet4 #updateLabel{display:inline}
+.studio #captureView .library .panel-header{display:flex;justify-content:space-between}
+.studio .doc4 b{word-break:break-word}
+.studio .sheet4 .nav-symbol{display:none}
+.studio .sheet4 .action{max-width:100%}
+.studio .header #storageBtn{margin:0}
+.studio #firstPageDialog .viewerTools4{flex-wrap:wrap;justify-content:center}
+.studio .panel-header .pill,.studio .corner-hint,.studio .photo-meta span{color:var(--muted);background:var(--bg)}

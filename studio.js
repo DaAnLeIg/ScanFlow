@@ -277,7 +277,7 @@ const help4=[
  ['История версий','4.0 Beta — библиотека, папки, съёмка разворотов, перестановка страниц. 3.7.6 — значок и обновление PWA. 3.6 — ручная коррекция границ.']
 ];
 function mountStudio(){
- document.body.classList.add('studio');
+ document.body.classList.remove('boot4');document.body.classList.add('studio');
  const header=document.querySelector('header'),library=$('filesView'),camera=$('cameraDialog'),capture=$('captureView');
  const settings=el4('dialog',null,'sheet4');
  settings.innerHTML='<div class="line4"><strong>Настройки</strong><form method="dialog"><button class="action">Закрыть</button></form></div><label>Тема <select id="theme4"><option value="auto">Системная</option><option value="light">Светлая</option><option value="dark">Тёмная</option></select></label><label>Интерфейс <select id="dir4"><option value="ltr">LTR</option><option value="rtl">RTL</option></select></label><details id="diag4"><summary>Диагностика</summary></details>';
@@ -318,7 +318,7 @@ function mountStudio(){
  const tools=el4('div',null,'line4 editor4');
  const fold=act('Сгиб',()=>reviewFold(getShot()));fold.id='fold4';
  const filter=act('Фильтр',()=>filterMenu(true));filter.id='pageFilter4';
- tools.append(act('Документы',()=>switchTab('files')),act('Камера',()=>shots.length?cameraStart():homeCamera(),'camera'),filter,fold,act('Готово',chooseFormat));
+ tools.append(act('Документы',()=>{if(cornerEdit)return toast('Примени изменения границ или нажми «Отмена».');switchTab('files')}),act('Камера',()=>shots.length?cameraStart():homeCamera(),'camera'),filter,fold,act('Готово',chooseFormat));
  capture.prepend(tools);
  $('processBtn').onclick=$('quickProcess').onclick=chooseFormat;
  $('processBtn').hidden=true;

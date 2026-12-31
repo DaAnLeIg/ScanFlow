@@ -1,4 +1,4 @@
-name: Web tests
+name: ScanFlow browser and regression tests
 on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
@@ -18,5 +18,8 @@ jobs:
           node test-studio.cjs
       - run: npm install --no-save --ignore-scripts playwright@1.56.1
       - run: |
+          git fetch --depth=1 origin 9b5810116884837cb875e326c5899fe2227d495f
+          mkdir previous
+          git archive FETCH_HEAD index.html app.js geometry.js geometry-worker.js style.css export.js | tar -x -C previous
           python3 -m http.server 8040 &
           node test-browser.cjs

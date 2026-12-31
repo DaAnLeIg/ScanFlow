@@ -3,6 +3,8 @@ const context=vm.createContext({console,clearTimeout,Blob,URL,document:{},naviga
 for(const f of ['studio.js','app.js'])vm.runInContext(fs.readFileSync(f,'utf8').split('(async function init(){')[0],context);
 const run=code=>vm.runInContext(code,context);
 (async()=>{
+ assert.equal(await context.legacyPageCount(new Blob(['%PDF-1.4\n<< /Type /Pages /Count 86 /Kids [] >>']),'old.pdf'),86);
+ assert.equal(await context.legacyPageCount(new Blob(['no pages']),'old.pdf'),null);
  for(const n of [1,60,200,300]){
   const index=run('pdfIndex(Array.from({length:'+n+'},(_,i)=>({id:String(i),pdfPage:{size:180,w:400,h:560}})))');
   assert.equal(index.parts.length,n);

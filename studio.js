@@ -46,7 +46,9 @@ async function continuePDF(key){
 function libraryRow({key,name,blob,row,cover,label,title,info,root,open}){
  const meta=libraryMeta.get(key)||{},n=blob.index?.parts?.length||meta.pages;
  row.className='doc4';title.textContent=name;title.dir='auto';
- info.textContent=[meta.saved?new Date(meta.saved).toLocaleDateString('ru'):null,n?n+' стр.':null,name.split('.').pop().toUpperCase()].filter(Boolean).join(' · ');
+ const describe=count=>[meta.saved?new Date(meta.saved).toLocaleDateString('ru'):'Дата неизвестна',count?count+' стр.':null,name.split('.').pop().toUpperCase()].filter(Boolean).join(' · ');
+ info.textContent=describe(n);
+ if(!n)legacyPageCount(blob,name).then(count=>{if(count&&info.isConnected)info.textContent=describe(count)}).catch(()=>{});
  const toggle=()=>{if(checked.has(key))checked.delete(key);else checked.add(key);renderFiles();selectionBar()};
  const view=()=>selecting?toggle():open?open():cover.click();
  let hold,tap,held=false;
@@ -353,4 +355,20 @@ async function undoShot(){
  const old=shots;shots=shots.filter(s=>!remove.includes(s));
  try{await saveCheckpoint(null,null,remove.flatMap(s=>[s.id,processedKey(s,regions(s)[0])]))}catch(e){shots=old;throw e}
  selected=shots.at(-1)?.id||null;renderAll()
+}
+
+// Legacy exports may predate file metadata. Read bounded sections without
+// migrating or rewriting the stored original.
+async function legacyPageCount(blob,name){
+ if(!(blob instanceof Blob))return null;
+ if(/\.pdf$/i.test(name)){
+  const head=await blob.slice(0,65536).text();
+  const count=Number(/\/Type\s*\/Pages\b[^>]{0,4096}?\/Count\s+(\d+)/.exec(head)?.[1]);
+  return Number.isSafeInteger(count)&&count>0?count:null
+ }
+ if(/\.zip$/i.test(name)&&blob.size>=22){
+  const tail=new DataView(await blob.slice(-22).arrayBuffer());
+  if(tail.getUint32(0,true)===0x06054b50)return tail.getUint16(10,true)||null
+ }
+ return null
 }

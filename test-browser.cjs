@@ -42,6 +42,33 @@ await wait('shots.length===2&&!capturePending');assert.equal(await ev('exposureC
 await click('cameraReview');await wait('!running.size && !cameraDialog.open');
 await click('fold4');await p.locator('.sheet4[open] button').last().click();
 await wait('!running.size && !shots.some(p=>p.spread.uncertain)');
+await wait("shots.every(s=>s.state==='done')");
+for(const [width,height] of [[320,650],[390,844],[844,390],[810,1080],[1280,800]]){
+ await p.setViewportSize({width,height});
+ assert(await ev('document.documentElement.scrollWidth<=innerWidth'),"editor "+width);
+}
+await click('manualCorners');await wait('cornerEdit?.source&&previewCanvas.width>0');
+await click('applyCorners');await wait("!cornerEdit&&shots.every(s=>s.state==='done')");
+assert(await ev('!!getShot().corners || !!getShot().manualBoundary'));
+await ev("settings.language='eng'");
+for(const format of ['jpg','png','docx']){
+ const start=await ev('localExportKeys().then(a=>a.length)');
+ await p.evaluate(f=>{void exportFormat(f)},format);await click('documentNameSave');await wait('!busy');
+ const entries=await ev('(async()=>{const keys=await localExportKeys(),key=keys.find(k=>k.endsWith(".docx"));return [keys.length, key?[...(await unzipStored(await dbGet("images",key))).keys()]:[]]})()');
+ assert.equal(entries[0],start+1,format);
+ if(format==='docx')assert(entries[1].includes('word/document.xml'));
+ else assert(await p.evaluate(async f=>{for(const k of await localExportKeys())if(k.endsWith('.zip')){const m=await unzipStored(await dbGet('images',k));if(m.size===2&&[...m.keys()].every(n=>n.endsWith('.'+f)))return true}return false},format));
+ console.log('PASS export',format)
+}
+assert(await ev('!canDocs()'));await ev('chooseFormat()');p.once('dialog',d=>d.dismiss());await p.getByRole('button',{name:'Google Docs',exact:true}).click();
+assert.equal(await ev('documentNameDialog.open'),false);
+await ev('switchTab("files")');await wait('savedFiles.querySelectorAll(".doc4").length>=5');
+await click('select4');await p.locator('#savedFiles input').first().click();await wait('checked.size===1');await click('select4');
+await click('helpBtn');await wait('helpDialog.open');await click('closeHelp');
+await p.getByRole('button',{name:'Настройки',exact:true}).click();await p.selectOption('#theme4','dark');await p.selectOption('#dir4','rtl');
+await p.getByRole('button',{name:'Закрыть',exact:true}).click();
+await p.reload();await wait('document.body.classList.contains("studio")');assert(await ev('document.dir==="rtl"&&document.documentElement.dataset.theme==="dark"'));
+console.log('PASS: responsive editor, manual boundaries, OCR export structure, Google Docs cancellation, settings');
 assert.deepEqual(errors,[]);console.log('PASS: browser lifecycle, recovery, viewer history and spread editing');
 } catch(e){console.error(e,await ev('[document.body.innerText.slice(-360),shots.length,busy,!!appendSession]'));process.exitCode=1}finally{await b.close()}
 })();

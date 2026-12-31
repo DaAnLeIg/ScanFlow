@@ -177,3 +177,24 @@
  .studio #cameraDialog .camera-stage,.studio #cameraDialog .modes4{grid-column:2}
  .studio #cameraTitle{flex:auto}
 }
+.studio .sheet4 .resource-panel{display:flex;flex-wrap:wrap}
+.studio .sheet4 .resource-panel>*{max-width:100%;white-space:normal}
+.studio .sheet4 #queueInfo,.studio .sheet4 #sizeInfo,.studio .sheet4 #batchInfo{display:block;margin:8px 0;color:var(--muted)}
+.studio #storageDialog .drive-config details{grid-column:1/-1}
+.studio #storageDialog .drive-config details input{width:100%;margin:6px 0}
+.studio #storageDialog .drive-config details label{display:block}
+.studio .help-content p{line-height:1.5}
+.studio .doc4>div{display:block}
+.studio #cameraDialog .camera-contour-status{font-size:11px;max-width:90%;color:#fff;background:#10181788}
+.studio #cameraDialog #cameraLoading{color:#fff}
+.studio #cameraDialog .dialog-head button{position:static}
+.studio .action:focus-visible{outline:2px solid #36b290}
+.studio #savedFiles:empty{display:none}
+.studio #cameraDialog #undo4{color:white}
+.studio .sheet4 #queueInfo{overflow-wrap:anywhere}
+.studio .preview-area,.studio .dropzone,.studio .photo-card,.studio .photo-meta,.studio .settings-body select,.studio .dialog-foot{background:var(--bg);color:var(--ink)}
+.studio .workspace .preview-panel,.studio .right-column,.studio #previewArea,.studio .photo-actions{min-width:0;max-width:100%}
+.studio .photo-actions button{flex:1 1 auto}
+.studio #cameraDialog .camera-controls .done4{max-width:100%}
+.studio .sheet4 .action:has(svg:only-child){flex:none}
+.studio #helpDialog .help-content{overscroll-behavior:contain}

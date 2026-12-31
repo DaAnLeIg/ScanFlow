@@ -34,7 +34,7 @@ async function libraryKeys(keys){
  const q=$('search4').value.trim().toLowerCase(),sort=$('sort4').value;
  const entries=await Promise.all(keys.map(async k=>[k,await dbGet('meta','file:'+k)||{}]));
  libraryMeta=new Map(entries);
- return keys.filter(k=>exportName(k).toLowerCase().includes(q)&&(q||(libraryMeta.get(k).folder||'')===folder))
+ return keys.filter(k=>!k.endsWith('.scanflow')&&exportName(k).toLowerCase().includes(q)&&(q||(libraryMeta.get(k).folder||'')===folder))
  .sort((a,b)=>sort==='name'?exportName(a).localeCompare(exportName(b),undefined,{numeric:true}):
  (libraryMeta.get(b)[sort]||libraryMeta.get(b).saved||0)-(libraryMeta.get(a)[sort]||libraryMeta.get(a).saved||0))
 }
@@ -65,7 +65,7 @@ function fileMenu(key,blob){
  ['Переименовать',()=>renameSavedExport(key)],['Переместить',()=>moveFiles([key])],
  ['Экспорт',pdf&&(()=>savedExport(key,blob))],
  ['Сохранить на устройство',async()=>downloadBlob(await readSavedExport(key),name)],
- ['Поделиться',()=>shareSaved(key,name)],['В облако',()=>sendSavedCloud(key,name)],
+ ['Поделиться',()=>shareSaved(key,name)],[cloudFolder||canDocs()?'В облако':'Настроить облако',()=>cloudFolder||canDocs()?sendSavedCloud(key,name):$('storageBtn').click()],
  ['Свойства',()=>sheet(name).append(el4('p',fileBytes(blob.size)+' · '+(libraryMeta.get(key)?.folder||'Документы')))],
  ['Удалить',async()=>{if(busy||cloudPending||appendSession?.key===key)return toast('Заверши текущую операцию');if(confirm('Удалить «'+name+'» с устройства?')){await deleteSavedExport(key);checked.delete(key);renderFiles()}}]])
 }
@@ -101,8 +101,27 @@ function studioMeta(){
 function configureFlash(){
  const track=cameraStream?.getVideoTracks()[0],caps=track?.getCapabilities?.()||{},b=$('flash4');
  b.hidden=!caps.torch;b.classList.remove('active4');
- let on=false;
- b.onclick=async()=>{try{await track.applyConstraints({advanced:[{torch:!on}]});on=!on;b.classList.toggle('active4',on)}catch{b.hidden=true}}
+ let timer;
+ const apply=async value=>{
+  if(!track||track.readyState==='ended')return;
+  try{await track.applyConstraints({advanced:[{torch:value}]});b.classList.toggle('active4',value)}
+  catch{clearInterval(timer);b.hidden=true}
+ };
+ const stop=()=>clearInterval(timer);
+ $('cameraDialog').addEventListener('close',stop,{once:true});
+ b.onclick=()=>menu('Вспышка',[
+  ['Авто',async()=>{
+   stop();await apply(false);
+   const v=$('cameraVideo'),c=newCanvas(24,24),g=c.getContext('2d',{willReadFrequently:true});
+   // Sample once after the lamp has turned off, avoiding a feedback loop.
+   timer=setTimeout(()=>{
+    if(!v.videoWidth||track.readyState==='ended')return;
+    g.drawImage(v,0,0,24,24);const data=g.getImageData(0,0,24,24).data;
+    let sum=0;for(let i=0;i<data.length;i+=4)sum+=data[i+1];
+    apply(sum/576<85)
+   },450)
+  }],['Включить',()=>{stop();return apply(true)}],['Выключить',()=>{stop();return apply(false)}]
+ ])
 }
 function detectFold(c){
  const w=c.width,h=c.height,d=c.getContext('2d').getImageData(0,0,w,h).data;
@@ -141,17 +160,22 @@ async function spreadCanvas(s,max){
  return s.rotation?drawScaled(c,max,s.rotation):c
 }
 async function reviewFold(s=shots.find(p=>p.spread?.uncertain)||getShot()){
- if(!s?.spread)return;
+ if(!s?.spread||cornerEdit)return;
  const pair=shots.filter(p=>p.spread?.group===s.spread.group),c=drawScaled(await loadImage(await dbGet('images',s.id)),1000);
  const d=sheet('Сгиб книги'),range=el4('input'),preview=newCanvas(c.width,c.height);
  range.type='range';range.min=10;range.max=90;range.step=.1;range.value=s.spread.split*100;range.setAttribute('aria-label','Положение сгиба');
  range.oninput=()=>{const g=preview.getContext('2d');g.drawImage(c,0,0);g.fillStyle='white';g.fillRect(c.width*range.value/100-2,0,4,c.height);g.fillStyle='#333';g.fillRect(c.width*range.value/100,0,1,c.height)};
  range.oninput();d.append(preview,range,act('Применить',async()=>{
   if(busy||pair.some(p=>running.has(p.id)))return alert('Дождись обработки страниц');
-  if(pair.some(p=>p.corners||p.manualBoundary)&&!confirm('Сбросить ручные границы этих страниц при изменении сгиба?'))return;
-  for(const p of pair){
-   p.spread.split=range.value/100;p.spread.uncertain=false;delete p.manualBoundary;delete p.corners;delete p.savedCorners;delete p.savedBoundary;
-   p.thumb=(await spreadCanvas(p,300)).toDataURL('image/jpeg',.75);invalidate(p)
+  if(s.spread.split!==range.value/100&&pair.some(p=>p.corners||p.manualBoundary)&&!confirm('Сбросить ручные границы этих страниц при изменении сгиба?'))return;
+  const next=range.value/100;
+  const thumbs=await Promise.all(pair.map(async p=>(await spreadCanvas({...p,spread:{...p.spread,split:next}},300)).toDataURL('image/jpeg',.75)));
+  if(pair.some(p=>running.has(p.id)))return alert('Дождись обработки страниц');
+  for(const [i,p] of pair.entries()){
+   const changed=p.spread.split!==next;p.spread.split=next;p.spread.uncertain=false;
+   if(!changed)continue;
+   delete p.manualBoundary;delete p.corners;delete p.savedCorners;delete p.savedBoundary;
+   p.thumb=thumbs[i];invalidate(p)
   }
   await saveCheckpoint();renderAll();d.close()
  }))
@@ -198,7 +222,7 @@ function savedExport(key,blob){
      const {data}=await w.recognize(c,{}, {blocks:true,text:true}),blocks=textBlocks(data,c);
      if(settings.detectFigures)blocks.push(...findFigures(c,blocks));
      if(!blocks.length)blocks.push({type:'image',box:{x:0,y:0,w:1,h:1}});
-     pages.push({i,blocks})
+     pages.push({i,blocks,dir:settings.direction==='auto'?scriptInfo(data.text||'').dir:settings.direction})
     }else files.push([i+1+'.'+k,await canvasBlob(c,k==='png'?'image/png':'image/jpeg')]);
     c.width=c.height=1
    }
@@ -210,6 +234,7 @@ function savedExport(key,blob){
 }
 async function importPDF(f){
  if(!f||busy)return;
+ if(/\.scanflow$/i.test(f.name))return restore(f);
  const key=exportKey(uid(),await uniqueName(projectId,safeName(f.name)));
  let n;
  try{n=(await legacyArchive(f,key)).images.length}catch{return alert('Редактор поддерживает PDF ScanFlow. Для других PDF импортируй страницы как изображения.')}
@@ -258,7 +283,7 @@ function mountStudio(){
  settings.innerHTML='<div class="line4"><strong>Настройки</strong><form method="dialog"><button class="action">Закрыть</button></form></div><label>Тема <select id="theme4"><option value="auto">Системная</option><option value="light">Светлая</option><option value="dark">Тёмная</option></select></label><label>Интерфейс <select id="dir4"><option value="ltr">LTR</option><option value="rtl">RTL</option></select></label><details id="diag4"><summary>Диагностика</summary></details>';
  document.body.append(settings);
  for(const id of ['backupBtn','restoreBtn','updateBtn','draftPDF','draftShare']){
-  const b=$(id);b.className='action';settings.append(b)
+  const b=$(id);b.className='action';settings.append(b);if(id!=='updateBtn')b.addEventListener('click',()=>settings.close())
  }
  $('diag4').append(document.querySelector('.resource-panel'));
  document.querySelector('.main').prepend($('resourceWarning'));
@@ -271,12 +296,13 @@ function mountStudio(){
   b.className='action';b.innerHTML=icon(k);b.setAttribute('aria-label',n);b.title=n
  }
  header.append(cloud,act('Настройки',()=>settings.showModal(),'settings'),help);
+ $('diag4').append($('queueInfo'),$('batchInfo'),$('sizeInfo'));
  const content=$('helpDialog').querySelector('.help-content');
  for(const [name,txt] of help4){const part=el4('details');part.append(el4('summary',name),el4('p',txt));content.append(part)}
  const storage=$('storageDialog'),sync=()=>storage.querySelector('.drive-config').hidden=!storage.querySelector('[value=gdrive]').checked;
  storage.onchange=sync;cloud.addEventListener('click',sync);
  const top=el4('div',null,'dashboard');
- top.innerHTML='<input type="search" id="search4" placeholder="Поиск документов" aria-label="Поиск документов"><div id="actions4"></div><div id="folders4"></div><div class="line4"><select aria-label="Сортировка" id="sort4"><option value="saved">Изменены</option><option value="created">Созданы</option><option value="name">По имени</option></select><button class="action" id="select4">Выбрать</button><button class="action" id="move4" hidden></button></div><button id="resume4" class="action" hidden></button><input hidden id="pdf4" type="file" accept="application/pdf">';
+ top.innerHTML='<input type="search" id="search4" placeholder="Поиск документов" aria-label="Поиск документов"><div id="actions4"></div><div id="folders4"></div><div class="line4"><select aria-label="Сортировка" id="sort4"><option value="saved">Изменены</option><option value="created">Созданы</option><option value="name">По имени</option></select><button class="action" id="select4">Выбрать</button><button class="action" id="move4" hidden></button></div><button id="resume4" class="action" hidden></button><input hidden id="pdf4" type="file" accept="application/pdf,.scanflow">';
  library.append(top,$('savedFiles'),$('cameraBtn'));
  const layout=act('Сетка',()=>{grid=!grid;$('savedFiles').classList.toggle('grid4',grid);layout.innerHTML=icon(grid?'list':'grid');layout.setAttribute('aria-label',grid?'Список':'Сетка')},'grid');
  $('sort4').parentElement.append(layout);
@@ -304,7 +330,13 @@ function mountStudio(){
  const right=el4('div',null,'done4'),undo=act('Отменить снимок',undoShot,'undo');undo.id='undo4';
  $('cameraReview').replaceChildren(el4('img'),$('cameraCount'));$('cameraReview').firstChild.id='thumb4';
  right.append($('cameraReview'),$('cameraDone'));controls.prepend(undo);controls.append(right);
- viewerTools();resetOptions();switchTab('files');if(shots.length)toast('Черновик восстановлен')
+ viewerTools();resetOptions();switchTab('files');if(shots.length)toast('Черновик восстановлен');
+ $('cameraDialog').addEventListener('close',()=>{if(!shots.length&&!nativePending&&!cameraFinishing)switchTab('files')});
+
+ $('clearBtn').onclick=async()=>{await clearProject();if(!shots.length)switchTab('files')};
+ $('deleteBtn').onclick=async()=>{await deleteShot();if(!shots.length){await releaseEmptyAppend();switchTab('files')}};
+ $('saveExisting').onclick=()=>{settings.close();switchTab('capture');chooseFormat()};
+ $('cameraDialog').addEventListener('cancel',()=>{if(!cameraFinishing)renderAll()})
 }
 function filterMenu(page){
  menu('Обработка',Object.entries(filters4).map(([k,n])=>[n,()=>{

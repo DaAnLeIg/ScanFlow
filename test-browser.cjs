@@ -34,10 +34,24 @@ for(const [width,height] of [[320,640],[360,760],[760,360],[768,1024],[1440,900]
  for(const dir of ['rtl','ltr']){
   await p.evaluate(d=>document.dir=d,dir);
   assert(await ev('document.documentElement.scrollWidth<=innerWidth'),width+' '+dir);
+  assert(await ev(`(()=>{
+   const brand=document.querySelector('.brand>span').getBoundingClientRect(),btn=document.getElementById('shareApp4').getBoundingClientRect();
+   return btn.width>=36&&(brand.right<=btn.left||brand.left>=btn.right)
+  })()`),width+' '+dir+' share overlap');
   assert.equal(await ev('document.querySelectorAll("#helpDialog details").length'),15);
  }
 }
 await p.setViewportSize({width:360,height:760});
+const appLink='https://daanleig.github.io/ScanFlow/';
+await ev(`Object.defineProperty(navigator,'share',{configurable:true,value:async data=>{window.shareData=data}});true`);
+await click('shareApp4');assert.deepEqual(await ev('window.shareData'),{title:'ScanFlow',url:appLink});
+await ev(`Object.defineProperty(navigator,'share',{value:async()=>{throw new DOMException('cancel','AbortError')}});true`);
+await click('shareApp4');assert.equal(await p.locator('dialog.sheet4[open]').count(),0);
+await ev(`Object.defineProperty(navigator,'share',{value:undefined});Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async v=>window.copied=v}});true`);
+await click('shareApp4');assert.equal(await p.getByLabel('Ссылка на ScanFlow').inputValue(),appLink);
+await p.getByRole('button',{name:'Скопировать ссылку'}).click();assert.equal(await ev('window.copied'),appLink);
+await ev('delete navigator.share;delete navigator.clipboard');
+console.log('PASS: share app link only, cancellation and clipboard');
 const snap=async()=>{await wait('cameraVideo.videoWidth && !captureBtn.disabled');await click('captureBtn');await wait('shots.length===1&&!capturePending')};
 p.once('dialog',d=>d.accept('Folder A'));
 await p.getByRole('button',{name:'Новая папка'}).click();

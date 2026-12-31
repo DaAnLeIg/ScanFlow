@@ -4,6 +4,7 @@ const paths={
  camera:'M3 7h4l2-3h6l2 3h4v13H3Z M16 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0',
  cloud:'M6 18a5 5 0 0 1 0-10 7 7 0 0 1 13 2 4 4 0 0 1 0 8Z',
  settings:'M3 6h7m4 0h7M3 18h12m4 0h2M3 12h2m4 0h12M14 6a2 2 0 1 1-4 0 2 2 0 1 1 4 0M9 12a2 2 0 1 1-4 0 2 2 0 1 1 4 0M19 18a2 2 0 1 1-4 0 2 2 0 1 1 4 0',
+ share:'M8 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0M22 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0M22 19a3 3 0 1 1-6 0 3 3 0 1 1 6 0M7.7 10.65l8.6-4.3M7.7 13.35l8.6 4.3',
  help:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M9 9a3 3 0 1 1 4 3q-1 0-1 2m0 3v.2',
  file:'M5 3h9l5 5v13H5ZM14 3v6h5M9 15h6m-3-3v6',
  image:'M3 4h18v16H3ZM3 16l6-6 5 6 3-3 4 4M17 8h.1',
@@ -23,6 +24,21 @@ function sheet(title){
  const d=el4('dialog',null,'sheet4'),h=el4('div',null,'line4');
  h.append(el4('strong',title),act('Закрыть',()=>d.close(),'close'));d.append(h);document.body.append(d);
  d.onclose=()=>d.remove();d.showModal();return d
+}
+async function shareApp4(){
+ const url=document.querySelector('link[rel="canonical"]').href;
+ if(navigator.share){
+  try{return await navigator.share({title:'ScanFlow',url})}
+  catch(e){if(e.name==='AbortError')return}
+ }
+ const d=sheet('Поделиться приложением'),link=el4('input');
+ link.readOnly=true;link.value=url;link.setAttribute('aria-label','Ссылка на ScanFlow');
+ link.onclick=()=>link.select();
+ d.append(link,act('Скопировать ссылку',async()=>{
+  try{await navigator.clipboard.writeText(url);d.close();toast('Ссылка скопирована')}
+  catch{link.focus();link.select();if(!d.querySelector('p'))d.append(el4('p','Скопируй выделенную ссылку вручную.'))}
+ }));
+ link.focus();link.select()
 }
 function menu(title,options){
  const d=sheet(title);
@@ -457,7 +473,7 @@ const help4=[
  ['Решение проблем','Разреши доступ к камере, проверь свободное место. При ошибке обработки попробуй облегчённый режим в диагностике. Для обновления закрой камеру и открой настройки.'],
  ['Конфиденциальность','Снимки и обработка локальны. Облачное подключение может отправлять оригиналы и экспорт. Не включай его для конфиденциальных материалов без разрешения. Системная отправка передаёт файл выбранному приложению.'],
  ['Ограничения','Не закрывай браузер во время записи. Предел пакета — 200 снимков, до 300 при доступных ресурсах. Разворот даёт две страницы. Для стороннего PDF выбери «Файлы» и фильтр. Получится растровая копия без текстового слоя. PDF с паролем не поддерживаются. OCR, сгиб, границы и ориентация могут определяться ошибочно.'],
- ['История версий','4.0.3 Beta — улучшение сохранённых документов и фото. 4.0.2 Beta — отметь файлы справа и нажми «Скачать» или «Удалить». Несколько файлов скачиваются одним ZIP. Удаление требует подтверждения. 4.0.1 Beta — сохранение в выбранной папке и восстановление её после перезапуска. 4.0 Beta — библиотека, папки, съёмка разворотов, перестановка страниц. 3.7.6 — значок и обновление PWA. 3.6 — ручная коррекция границ.']
+ ['История версий','4.0.4 Beta — кнопка «Поделиться приложением» рядом с облаком. 4.0.3 Beta — улучшение сохранённых документов и фото. 4.0.2 Beta — отметь файлы справа и нажми «Скачать» или «Удалить». Несколько файлов скачиваются одним ZIP. Удаление требует подтверждения. 4.0.1 Beta — сохранение в выбранной папке и восстановление её после перезапуска. 4.0 Beta — библиотека, папки, съёмка разворотов, перестановка страниц. 3.7.6 — значок и обновление PWA. 3.6 — ручная коррекция границ.']
 ];
 function mountStudio(){
  document.body.classList.remove('boot4');document.body.classList.add('studio');
@@ -478,7 +494,8 @@ function mountStudio(){
  for(const [b,k,n] of [[cloud,'cloud','Хранилище'],[help,'help','Справка'],[$('cameraBtn'),'camera','Камера'],[$('closeCamera'),'close','Закрыть']]){
   b.className='action';b.innerHTML=icon(k);b.setAttribute('aria-label',n);b.title=n
  }
- header.append(cloud,act('Настройки',()=>settings.showModal(),'settings'),help);
+ const share=act('Поделиться приложением',shareApp4,'share');share.id='shareApp4';
+ header.append(share,cloud,act('Настройки',()=>settings.showModal(),'settings'),help);
  $('diag4').append($('queueInfo'),$('batchInfo'),$('sizeInfo'));
  const content=$('helpDialog').querySelector('.help-content');
  for(const [name,txt] of help4){const part=el4('details');part.append(el4('summary',name),el4('p',txt));content.append(part)}

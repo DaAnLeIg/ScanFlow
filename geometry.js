@@ -641,7 +641,11 @@ function normalizePaper(data,w,h){
 }
 function improve(data,w,h,kind='smart'){
  if(kind==='original')return data;
- if(kind==='smart')return normalizePaper(data,w,h);
+ if(kind==='smart'||kind==='shadow')return normalizePaper(data,w,h);
+ if(kind==='color'){
+  for(let i=0;i<data.length;i+=4)for(let j=i;j<i+3;j++)data[j]=clamp((data[j]-128)*1.06+128,0,255);
+  return data
+ }
  for(let i=0;i<data.length;i+=4){let g=.299*data[i]+.587*data[i+1]+.114*data[i+2],v=kind==='gray'?g:kind==='bw'?(g>155?255:0):clamp((g-128)*1.55+153,0,255);data[i]=data[i+1]=data[i+2]=v}
  return data
 }

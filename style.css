@@ -84,5 +84,96 @@
 .header .brand>span:last-child{min-width:0}.version{white-space:nowrap;display:inline-block;line-height:1.25}.header .brand-icon{flex:none}.viewer-bar .btn{min-height:44px}.nav-count{display:none}.help-content a{color:var(--teal-dark);text-underline-offset:3px}
 @media(max-width:450px){.header .brand>span:last-child{white-space:nowrap;line-height:1.05}.header .version{display:block;font-size:10px;letter-spacing:0;margin-top:3px}.viewer-bar{gap:6px;padding:6px 8px}.viewer-bar .btn{padding:5px 8px}.viewer-zoom{justify-content:center}.camera-contour-status{white-space:normal;max-width:92%}}
 
-/* 3.7.6: the new original ScanFlow branding also appears in the app header. */
+/* 4.0: the new original ScanFlow branding also appears in the app header. */
 .header .brand-logo{width:32px;height:32px;border-radius:23%;object-fit:contain;box-shadow:0 1px 6px #071e1933;display:block;flex:none}
+
+#batchChoice{width:min(92vw,400px);padding:20px}
+#batchChoice form{display:grid;gap:12px}
+#batchChoice h2,#batchChoice p{margin:0;overflow-wrap:anywhere}
+#batchChoice .btn{white-space:normal;min-height:46px;height:auto}
+#cameraTitle{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:0}
+/* ScanFlow 4 — library and capture workspace */
+:root{color-scheme:light;--paper:#fff;--bg:#f5faf8;--mint:#dff5eb;--ink:#183c35;--muted:#526f66;--teal:#07634d;--line:#daeae4;background:var(--bg)}
+:root[data-theme=dark]{color-scheme:dark;--paper:#172d29;--bg:#0e1e1b;--ink:#e0f7ef;--muted:#aec8be;--teal:#95e6c6;--mint:#27473e;--line:#315149}
+@media(prefers-color-scheme:dark){:root[data-theme=auto]{color-scheme:dark;--paper:#172d29;--bg:#0e1e1b;--ink:#e0f7ef;--muted:#aec8be;--teal:#95e6c6;--mint:#27473e;--line:#315149}}
+.studio,.studio .shell,.studio .main{display:block;width:100%;height:auto;max-width:none;min-height:0;margin:0;padding:0;background:var(--bg);color:var(--ink);overflow:visible}
+.studio .main,.studio .header{max-width:1050px;margin:auto;padding:12px clamp(10px,3vw,32px)}
+.studio .main{padding-bottom:115px}
+.studio .nav,.studio .main-top,.studio .header-middle,.studio #filesView>.panel,.studio .settings-footer,.studio .toolbar,.studio .panel-footer,.studio .camera-note,.studio .camera-fallback,.studio #localExport,.studio #localExportName,.studio #deleteLocalExports,.studio .storage-fine,.studio .settings-body :is(#enhance,label[for=enhance]),.studio [hidden]{display:none!important}
+.studio .header{position:static;background:transparent;border:0;display:flex;gap:2px;height:auto;align-items:center}
+.studio .brand{display:flex;flex:1;min-width:0;align-items:center;gap:6px;font-size:clamp(16px,4vw,23px);color:var(--ink);width:auto;padding:0}
+.studio .brand-logo{width:32px;height:32px}
+.studio .brand-light,.studio .brand .version{color:var(--teal)}
+.studio .version{display:block;font-size:10px;line-height:1.3;letter-spacing:.03em;margin:0}
+.studio .action,.studio select,.studio input:not([type=checkbox],[type=radio]),.studio .btn:not(.primary),.studio .photo-actions button{background:var(--paper);color:var(--ink);border:1px solid var(--line);border-radius:13px;padding:9px 12px;min-width:0;min-height:42px;max-width:100%;font:inherit;font-size:14px;white-space:normal;overflow-wrap:anywhere}
+.studio .action{display:inline-flex;align-items:center;justify-content:center;gap:6px;font-weight:550}
+.studio .action:has(svg:only-child){padding:9px;background:transparent;border-color:transparent}
+.studio .action svg{width:22px;height:22px;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;fill:none}
+.studio .action:hover,.studio .active4,.studio #resume4{background:var(--mint);color:var(--teal)}
+.dashboard,.studio #savedFiles{display:grid;gap:12px;padding:0;grid-template-columns:minmax(0,1fr)}
+#search4{width:100%;height:46px}
+#actions4{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.studio #actions4 button{flex-direction:column;color:var(--teal);background:var(--mint);border:0;padding:12px 2px;font-size:clamp(12px,3.1vw,15px)}
+.line4,#folders4{display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:space-between}
+#folders4{justify-content:flex-start}
+.studio #folders4 button{border-radius:25px}
+.studio #savedFiles{margin-top:15px;gap:9px;color:var(--muted);text-align:start}
+.doc4{display:flex;align-items:center;gap:12px;padding:10px;background:var(--paper);border:1px solid var(--line);border-radius:16px;min-width:0}
+.doc4>div{flex:1;min-width:0;cursor:pointer;overflow-wrap:anywhere}
+.doc4 b{display:block;font-size:15px;color:var(--ink);user-select:none;touch-action:manipulation}
+.doc4 small{display:block;margin-top:5px;font-size:12px;color:var(--muted)}
+.studio .doc4 .scan-cover{width:54px;height:72px;min-width:0;flex:none;border-radius:6px;padding:0}
+.studio #savedFiles.grid4{grid-template-columns:repeat(auto-fill,minmax(min(144px,46%),1fr))}
+.grid4 .doc4{flex-direction:column;align-items:stretch;gap:6px}
+.studio .grid4 .doc4 .scan-cover{width:100%;height:160px}
+.studio .doc4 canvas{max-width:100%;max-height:100%;object-fit:contain}
+.studio #cameraBtn{position:fixed;bottom:calc(24px + env(safe-area-inset-bottom));right:max(20px,(100vw - 990px)/2);z-index:9;background:#087c60;color:white;border-radius:50%;width:68px;height:68px;box-shadow:0 7px 22px #063b3433}
+.studio #cameraBtn svg{width:32px;height:32px}
+.studio dialog,.studio .panel,.studio .help-content,.studio .dialog-head,.studio .dialog-foot,.studio .panel-header,.studio .settings-body,.studio .resource-panel,.studio .viewer-bar,.studio .storage-options label,.studio #firstPageDialog form{background:var(--paper);color:var(--ink);border-color:var(--line)}
+.studio dialog :is(h2,strong,summary,label),.studio .panel :is(h2,label,summary){color:var(--ink)}
+.studio dialog :is(p,small),.studio .panel p{color:var(--muted)}
+.studio dialog:not(#cameraDialog,#firstPageDialog){max-width:min(94vw,510px);max-height:90dvh;overflow:auto}
+.studio .sheet4[open]{display:grid;gap:10px;padding:18px;overflow-wrap:anywhere}
+.sheet4 strong{flex:1;min-width:0}
+.sheet4 canvas{width:100%;max-height:52dvh;object-fit:contain}
+.studio summary{cursor:pointer;padding:12px 0}
+.studio details{border-bottom:1px solid var(--line)}
+.studio #captureView{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.6fr);gap:14px}
+.editor4{grid-column:1/-1}
+.studio .workspace>*{min-width:0}
+.studio .photo-actions,.studio .viewer-bar,.studio .viewer-zoom,.studio .viewer-nav{flex-wrap:wrap;max-width:100%;min-width:0}
+.studio #firstPageDialog[open],.studio #cameraDialog[open]{inset:0;margin:0;width:100%;max-width:100%;height:100dvh;max-height:100dvh;border:0;border-radius:0;padding:0;display:flex;flex-direction:column}
+.studio #firstPageDialog #viewerBar:not([hidden]){display:flex;gap:5px;justify-content:center;overflow:auto;max-height:40dvh;flex:none}
+.studio #firstPageDialog .btn,.viewerTools4 .action{padding:6px 9px;min-height:36px;font-size:13px}
+.studio #firstPageTitle{overflow-wrap:anywhere;white-space:normal;max-height:15dvh;overflow:auto}
+.studio #firstPageBody{flex:1;min-height:0}
+.thumbs4{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.thumbs4 button{flex-direction:column}
+.studio #cameraDialog,.studio #cameraDialog .dialog-head,.studio #cameraDialog .camera-controls,.studio #cameraDialog .action:not(.active4){background:#101a18;color:white}
+.studio #cameraDialog .dialog-head{display:flex;align-items:center;padding:4px 8px;justify-content:space-between;gap:2px;flex:none;flex-wrap:wrap}
+.studio #cameraTitle{order:9;flex:0 0 100%;margin:0;color:white;font-size:13px;text-align:center;white-space:normal;overflow-wrap:anywhere;max-height:12dvh;overflow:auto}
+.studio #cameraDialog .camera-stage{flex:1;min-height:0;display:grid;place-items:center;position:relative}
+.studio .camera-feed{position:absolute;inset:0;display:flex;align-items:center;justify-content:center}
+.studio #cameraDialog video{width:100%;height:100%;max-height:100%;object-fit:contain}
+.studio .modes4{justify-content:center;padding:4px}
+.studio #cameraDialog .camera-controls{display:grid;grid-template-columns:1fr 1fr 1fr;justify-items:center;align-items:center;padding:4px 8px calc(8px + env(safe-area-inset-bottom));gap:4px;flex:none}
+.studio #cameraDialog #cameraReview{display:flex;padding:0;min-height:0;border:0;background:transparent;color:white;align-items:center;gap:4px}
+#thumb4{width:32px;height:38px;border-radius:4px;object-fit:cover}
+.studio #cameraCount{color:white}
+.done4{display:grid;gap:3px;justify-items:center}
+.studio #cameraDialog #cameraDone{min-width:0;min-height:38px;padding:7px 10px}
+.studio #captureBtn{height:70px;width:70px;border-radius:50%;background:#fff;border:4px solid #101a18;outline:2px solid white}
+@media(max-width:740px){
+ .studio #captureView{grid-template-columns:minmax(0,1fr)}
+ .studio .library{max-height:30dvh;overflow:auto}
+ .studio #photoGrid{grid-template-columns:repeat(auto-fill,minmax(75px,1fr))}
+ .studio .header .action{width:40px;padding:7px}
+ .studio .header .brand{white-space:normal}
+}
+@media(orientation:landscape) and (max-height:540px){
+ .studio #cameraDialog[open]{display:grid;grid-template-columns:65px 1fr 100px;grid-template-rows:1fr auto}
+ .studio #cameraDialog .dialog-head,.studio #cameraDialog .camera-controls{grid-row:1/3;display:flex;flex-direction:column;justify-content:space-evenly;padding:2px}
+ .studio #cameraDialog .camera-controls{grid-column:3}
+ .studio #cameraDialog .camera-stage,.studio #cameraDialog .modes4{grid-column:2}
+ .studio #cameraTitle{flex:auto}
+}

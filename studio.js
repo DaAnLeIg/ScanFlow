@@ -1,0 +1,324 @@
+'use strict';
+// Studio is loaded before the asynchronous database bootstrap in app.js.
+const paths={
+ camera:'M3 7h4l2-3h6l2 3h4v13H3Z M16 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0',
+ cloud:'M6 18a5 5 0 0 1 0-10 7 7 0 0 1 13 2 4 4 0 0 1 0 8Z',
+ settings:'M3 6h7m4 0h7M3 18h12m4 0h2M3 12h2m4 0h12M14 6a2 2 0 1 1-4 0 2 2 0 1 1 4 0M9 12a2 2 0 1 1-4 0 2 2 0 1 1 4 0M19 18a2 2 0 1 1-4 0 2 2 0 1 1 4 0',
+ help:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M9 9a3 3 0 1 1 4 3q-1 0-1 2m0 3v.2',
+ file:'M5 3h9l5 5v13H5ZM14 3v6h5M9 15h6m-3-3v6',
+ image:'M3 4h18v16H3ZM3 16l6-6 5 6 3-3 4 4M17 8h.1',
+ folder:'M2 6V4h8l2 3h10v13H2ZM9 14h6m-3-3v6',
+ more:'M5 12h.4m6.4 0h.4m6.4 0h.4', grid:'M3 3h7v7H3ZM14 3h7v7h-7ZM3 14h7v7H3ZM14 14h7v7h-7Z',
+ list:'M4 6h16M4 12h16M4 18h16',close:'M5 5l14 14M19 5 5 19',undo:'M4 10l5-5M4 10l5 5M4 10h10a6 6 0 0 1 0 12',
+ flash:'M13 2 4 14h7l-1 8 10-13h-8Z',filter:'M19 9a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15a6 6 0 1 1 0 .1M9 15a6 6 0 1 1 0-.1'
+};
+function icon(k){return '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="'+paths[k]+'"/></svg>'}
+function el4(tag,txt,cls){const e=document.createElement(tag);if(txt)e.textContent=txt;if(cls)e.className=cls;return e}
+function act(label,fn,k){
+ const b=el4('button',label,'action');b.type='button';b.title=label;b.setAttribute('aria-label',label);
+ if(k)b.innerHTML=icon(k);
+ b.onclick=async()=>{try{await fn()}catch(e){toast(e.message,true)}};return b
+}
+function sheet(title){
+ const d=el4('dialog',null,'sheet4'),h=el4('div',null,'line4');
+ h.append(el4('strong',title),act('Закрыть',()=>d.close(),'close'));d.append(h);document.body.append(d);
+ d.onclose=()=>d.remove();d.showModal();return d
+}
+function menu(title,options){
+ const d=sheet(title);
+ for(const [name,fn] of options)if(fn)d.append(act(name,()=>{d.close();return fn()}));
+ return d
+}
+let libraryMeta=new Map(),folders=[],folder='',checked=new Set(),selecting=false,grid=false,docsRequested=false;
+async function libraryKeys(keys){
+ const q=$('search4').value.trim().toLowerCase(),sort=$('sort4').value;
+ const entries=await Promise.all(keys.map(async k=>[k,await dbGet('meta','file:'+k)||{}]));
+ libraryMeta=new Map(entries);
+ return keys.filter(k=>exportName(k).toLowerCase().includes(q)&&(q||(libraryMeta.get(k).folder||'')===folder))
+ .sort((a,b)=>sort==='name'?exportName(a).localeCompare(exportName(b),undefined,{numeric:true}):
+ (libraryMeta.get(b)[sort]||libraryMeta.get(b).saved||0)-(libraryMeta.get(a)[sort]||libraryMeta.get(a).saved||0))
+}
+async function continuePDF(key){
+ if(!confirm('Продолжить сканирование в «'+exportName(key)+'»?'))return;
+ if(shots.length)return homeCamera();
+ await releaseEmptyAppend();resetOptions();await beginAppend(key)
+}
+function libraryRow({key,name,blob,row,cover,label,title,info,root,open}){
+ const meta=libraryMeta.get(key)||{},n=blob.index?.parts?.length||meta.pages;
+ row.className='doc4';title.textContent=name;title.dir='auto';
+ info.textContent=[meta.saved?new Date(meta.saved).toLocaleDateString('ru'):null,n?n+' стр.':null,name.split('.').pop().toUpperCase()].filter(Boolean).join(' · ');
+ const toggle=()=>{if(checked.has(key))checked.delete(key);else checked.add(key);renderFiles();selectionBar()};
+ const view=()=>selecting?toggle():open?open():cover.click();
+ let hold,tap,held=false;
+ title.oncontextmenu=e=>e.preventDefault();
+ title.onpointerdown=()=>{held=false;if(!selecting)hold=setTimeout(()=>{held=true;renameSavedExport(key)},2000)};
+ title.onpointerup=title.onpointercancel=title.onpointerleave=()=>clearTimeout(hold);
+ title.onclick=()=>{if(held)return;if(!open||selecting)return view();if(tap){clearTimeout(tap);tap=null;continuePDF(key)}else tap=setTimeout(()=>{tap=null;view()},340)};
+ title.tabIndex=0;title.onkeydown=e=>{if(e.key==='Enter')view()};info.onclick=view;label.append(title,info);
+ if(selecting){const box=el4('input');box.type='checkbox';box.checked=checked.has(key);box.onchange=toggle;box.setAttribute('aria-label',name);row.append(box);cover.addEventListener('click',e=>{e.stopImmediatePropagation();toggle()},true)}
+ row.append(cover,label,act('Действия',()=>fileMenu(key,blob),'more'));root.append(row)
+}
+function fileMenu(key,blob){
+ const name=exportName(key),pdf=/\.pdf$/i.test(name);
+ menu(name,[
+ ['Продолжить сканирование',pdf&&(()=>continuePDF(key))],
+ ['Переименовать',()=>renameSavedExport(key)],['Переместить',()=>moveFiles([key])],
+ ['Экспорт',pdf&&(()=>savedExport(key,blob))],
+ ['Сохранить на устройство',async()=>downloadBlob(await readSavedExport(key),name)],
+ ['Поделиться',()=>shareSaved(key,name)],['В облако',()=>sendSavedCloud(key,name)],
+ ['Свойства',()=>sheet(name).append(el4('p',fileBytes(blob.size)+' · '+(libraryMeta.get(key)?.folder||'Документы')))],
+ ['Удалить',async()=>{if(busy||cloudPending||appendSession?.key===key)return toast('Заверши текущую операцию');if(confirm('Удалить «'+name+'» с устройства?')){await deleteSavedExport(key);checked.delete(key);renderFiles()}}]])
+}
+function moveFiles(keys){
+ menu('Переместить в', ['',...folders].map(f=>[f||'Документы',async()=>{
+  if(busy)return;
+  for(const k of keys){const m=await dbGet('meta','file:'+k)||{};await dbPut('meta','file:'+k,{...m,folder:f})}
+  selecting=false;checked.clear();selectionBar();renderFiles()
+ }]))
+}
+function selectionBar(){
+ $('select4').textContent=selecting?'Отмена':'Выбрать';$('move4').hidden=!checked.size;$('move4').textContent='Переместить ('+checked.size+')'
+}
+function folderBar(){
+ $('folders4').replaceChildren(...['',...folders].map(f=>{let b=act(f||'Документы',()=>{folder=f;$('search4').value='';folderBar();renderFiles()});b.classList.toggle('active4',f===folder);return b}))
+}
+const filters4={smart:'Авто',original:'Оригинал',color:'Цветной документ',shadow:'Без теней',bw:'Чёрно-белый',gray:'Оттенки серого'};
+let options4={};
+function resetOptions(){options4={book:false,rtl:document.dir==='rtl',filter:'smart',quality:.94};studioMeta()}
+function captureOptions(){return {...options4}}
+function studioMeta(){
+ if(!$('resume4'))return;
+ $('resume4').hidden=!shots.length;$('resume4').textContent='Открыть черновик · '+shots.length+' стр.'+(appendSession?' · '+exportName(appendSession.key):'');
+ $('cameraDone').textContent=cameraFinishing?'…':'Готово';
+ $('cameraCount').textContent=shots.length;
+ const last=shots.at(-1);$('cameraReview').hidden=!last;$('undo4').disabled=!last||!!capturePending||busy||last.state==='processing';
+ if(last&&$('thumb4').getAttribute('src')!==last.thumb)$('thumb4').src=last.thumb;
+ $('book4').classList.toggle('active4',!!options4.book);$('page4').classList.toggle('active4',!options4.book);
+ $('fold4').hidden=!getShot()?.spread;$('pageFilter4').hidden=!shots.length;
+ $('cameraBtn').disabled=busy||!!capturePending||adding;
+ $('cameraTitle').hidden=!appendSession;
+}
+function configureFlash(){
+ const track=cameraStream?.getVideoTracks()[0],caps=track?.getCapabilities?.()||{},b=$('flash4');
+ b.hidden=!caps.torch;
+ let on=false;
+ b.onclick=async()=>{try{await track.applyConstraints({advanced:[{torch:!on}]});on=!on;b.classList.toggle('active4',on)}catch{b.hidden=true}}
+}
+function detectFold(c){
+ const w=c.width,h=c.height,d=c.getContext('2d').getImageData(0,0,w,h).data;
+ let scores=[],best=0,pos=.5;
+ const lum=(x,y)=>{const i=4*(y*w+x);return (d[i]+2*d[i+1]+d[i+2])/4};
+ const r=Math.max(2,Math.floor(w*.038));
+ for(let x=Math.floor(w*.32);x<w*.68;x++){
+  let s=0;
+  for(let y=Math.floor(.1*h);y<h*.9;y++)s+=Math.max(-15,Math.min(80,Math.min(lum(x-r,y),lum(x+r,y))-lum(x,y)));
+  s=s/(h*.8)-Math.abs(x/w-.5)*12;scores.push(s);
+  if(s>best){best=s;pos=x/w}
+ }
+ return {split:pos,uncertain:best<10||w<h}
+}
+async function storeSpread(shot,f,c,opt){
+ if(shots.length+2>batchLimit)throw Error('Для разворота нужны две свободные страницы');
+ const group=uid(),fold=detectFold(c);
+ const pair=(opt.rtl?['right','left']:['left','right']).map((side,i)=>{
+  const part=side==='left'?{x:0,w:fold.split}:{x:fold.split,w:1-fold.split};
+  return {...shot,id:i?uid():shot.id,spread:{group,side,...fold},thumb:cropCanvas(c,{...part,y:0,h:1}).toDataURL('image/jpeg',.75)}
+ });
+ shots.push(...pair);
+ try{
+  await new Promise((resolve,reject)=>{
+   const tx=db.transaction(['images','meta'],'readwrite');
+   tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error||Error('Разворот не записан'));
+   for(const p of pair)tx.objectStore('images').put(f,p.id);
+   tx.objectStore('meta').put(meta(),'project')
+  })
+ }catch(e){shots.splice(-2);throw e}
+}
+async function spreadCanvas(s,max){
+ const im=await loadImage(await dbGet('images',s.id)),{side,split}=s.spread;
+ const mid=Math.round(im.width*split),x=side==='left'?0:mid,w=side==='left'?mid:im.width-mid,k=Math.min(1,max/Math.max(w,im.height));
+ const c=newCanvas(w*k,im.height*k);c.getContext('2d').drawImage(im,x,0,w,im.height,0,0,c.width,c.height);im.close?.();
+ return s.rotation?drawScaled(c,max,s.rotation):c
+}
+async function reviewFold(s=shots.find(p=>p.spread?.uncertain)||getShot()){
+ if(!s?.spread)return;
+ const pair=shots.filter(p=>p.spread?.group===s.spread.group),c=drawScaled(await loadImage(await dbGet('images',s.id)),1000);
+ const d=sheet('Сгиб книги'),range=el4('input'),preview=newCanvas(c.width,c.height);
+ range.type='range';range.min=10;range.max=90;range.step=.1;range.value=s.spread.split*100;range.setAttribute('aria-label','Положение сгиба');
+ range.oninput=()=>{const g=preview.getContext('2d');g.drawImage(c,0,0);g.fillStyle='white';g.fillRect(c.width*range.value/100-2,0,4,c.height);g.fillStyle='#333';g.fillRect(c.width*range.value/100,0,1,c.height)};
+ range.oninput();d.append(preview,range,act('Применить',async()=>{
+  if(busy||pair.some(p=>running.has(p.id)))return alert('Дождись обработки страниц');
+  if(pair.some(p=>p.corners||p.manualBoundary)&&!confirm('Сбросить ручные границы этих страниц при изменении сгиба?'))return;
+  for(const p of pair){
+   p.spread.split=range.value/100;p.spread.uncertain=false;delete p.manualBoundary;delete p.corners;delete p.savedCorners;delete p.savedBoundary;
+   p.thumb=(await spreadCanvas(p,300)).toDataURL('image/jpeg',.75);invalidate(p)
+  }
+  await saveCheckpoint();renderAll();d.close()
+ }))
+}
+const formats4={pdf:'PDF',docx:'Microsoft Word',docs:'Google Docs',jpg:'JPG',png:'PNG'};
+function chooseFormat(){
+ if(shots.some(s=>s.spread?.uncertain))return reviewFold();
+ menu('Сохранить',Object.entries(formats4).filter(([k])=>!appendSession||k==='pdf').map(([k,n])=>[n,async()=>{
+  docsRequested=k==='docs';
+  try{if(docsRequested&&!canDocs()&&!confirm('Google Drive не подключён. Сохранить DOCX для открытия в Google Docs?'))return;
+   await exportFormat(docsRequested?'docx':k)
+  }finally{docsRequested=false}
+ }]))
+}
+function canDocs(){return driveToken&&Date.now()<driveExpiry&&cloudProvider==='gdrive'}
+async function convertDoc(blob,name){
+ if(!canDocs())return;
+ try{
+  const parent=await driveDirectory('exports',projectId),mimeType='application/vnd.google-apps.document';
+  const res=await driveFetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,mimeType,webViewLink',{method:'POST',headers:{'Content-Type':'application/json','X-Upload-Content-Type':'application/vnd.openxmlformats-officedocument.wordprocessingml.document'},body:JSON.stringify({name:name.replace(/\.docx$/i,''),mimeType,parents:[parent]})});
+  const url=res.headers.get('Location');if(!url?.startsWith('https://www.googleapis.com/'))throw Error('Нет адреса загрузки');
+  const doc=await (await driveFetch(url,{method:'PUT',headers:{'Content-Type':'application/vnd.openxmlformats-officedocument.wordprocessingml.document'},body:blob})).json();
+  if(!doc.id||doc.mimeType!==mimeType)throw Error('Drive не подтвердил преобразование');
+  const a=el4('a','Открыть в Google Docs');a.href='https://docs.google.com/document/d/'+encodeURIComponent(doc.id)+'/edit';a.target='_blank';a.rel='noopener';sheet('Google Docs').append(a)
+ }catch(e){alert('Google Docs — '+e.message+'. Копия DOCX осталась на устройстве.')}
+}
+function savedExport(key,blob){
+ const name=exportName(key);
+ menu('Экспорт',Object.entries(formats4).map(([k,n])=>[n,async()=>{
+  if(busy)return;
+  if(k==='pdf')return downloadBlob(await readSavedExport(key),name);
+  if(k==='docs'&&!canDocs()&&!confirm('Подключение Drive отсутствует. Скачать DOCX для Google Docs?'))return;
+  startBusy('Экспорт');
+  let w;
+  try{
+   const src=await savedPageSource(blob,key),files=[],pages=[],word=k==='docx'||k==='docs';
+   const canvas=async i=>drawScaled(await loadImage(await src.read(i)),4000,src.rotation(i));
+   if(word)w=await createOCRWorker();
+   for(let i=0;i<src.count;i++){
+    checkCancel();updateProgress(i,src.count,'Страница '+(i+1));
+    if(k==='jpg'&&!src.rotation(i)){files.push([i+1+'.jpg',await src.read(i)]);continue}
+    const c=await canvas(i);
+    if(word){
+     const {data}=await w.recognize(c,{}, {blocks:true,text:true}),blocks=textBlocks(data,c);
+     if(settings.detectFigures)blocks.push(...findFigures(c,blocks));
+     if(!blocks.length)blocks.push({type:'image',box:{x:0,y:0,w:1,h:1}});
+     pages.push({i,blocks})
+    }else files.push([i+1+'.'+k,await canvasBlob(c,k==='png'?'image/png':'image/jpeg')]);
+    c.width=c.height=1
+   }
+   const out=word?await makeDOCX(pages,async(p,b)=>cropCanvas(await canvas(p.i),b.box)):files.length===1?files[0][1]:await zipFiles(files);
+   const filename=name.replace(/\.pdf$/i,'.'+(word?'docx':files.length===1?k:'zip'));
+   downloadBlob(out,filename);if(k==='docs')await convertDoc(out,filename)
+  }finally{await w?.terminate();finishBusy()}
+ }]))
+}
+async function importPDF(f){
+ if(!f||busy)return;
+ const key=exportKey(uid(),await uniqueName(projectId,safeName(f.name)));
+ let n;
+ try{n=(await legacyArchive(f,key)).images.length}catch{return alert('Редактор поддерживает PDF ScanFlow. Для других PDF импортируй страницы как изображения.')}
+ await dbPut('images',key,f);await dbPut('meta','file:'+key,{name:exportName(key),saved:Date.now(),pages:n,size:f.size,folder});await renderFiles()
+}
+function viewerTools(){
+ const bar=el4('div',null,'line4 viewerTools4');
+ $('viewerBar').append(bar);
+ bar.append(act('Страницы',async()=>{
+  const s=viewerState;if(!s)return;
+  const d=sheet('Страницы'),items=el4('div',null,'thumbs4');d.append(items);
+  for(let i=0;i<s.count&&d.open;i++){
+   const b=act(String(i+1),()=>{d.close();viewerPage(i)});items.append(b);
+   const c=await coverCanvas(await s.read(i),120,s.rotation(i));b.prepend(c)
+  }
+ }),act('Переместить',()=>{
+  const s=viewerState;if(!s)return;const n=Number(prompt('Новая позиция (1–'+s.count+')',s.page+1));
+  if(Number.isInteger(n)&&n>0&&n<=s.count&&n!==s.page+1)return editViewerPage(n-1)
+ }),act('Ещё',async()=>{
+  const s=viewerState;if(!s||s.saving)return;
+  const blob=await dbGet('images',s.key),name=exportName(s.key);
+  menu(name,[['Добавить страницы',()=>{$('firstPageDialog').close();return continuePDF(s.key)}],['Переименовать',()=>{$('firstPageDialog').close();return renameSavedExport(s.key)}],['Экспорт',()=>savedExport(s.key,blob)],['Поделиться',()=>shareSaved(s.key,name)]])
+ }))
+}
+const help4=[
+ ['Быстрый старт','Нажми камеру, сделай снимки и нажми «Готово». Выбери PDF, проверь имя и сохрани. Документы находятся в памяти этого браузера.'],
+ ['Сканирование документов','В режиме «Страница» один кадр даёт одну страницу. Снимай при равномерном свете. Миниатюра открывает редактор. В настройках камеры доступна съёмка через приложение устройства.'],
+ ['Сканирование книг','Выбери «Книга». Помести сгиб вертикально ближе к центру. Выбери порядок чтения в настройках камеры. Проверь сгиб в редакторе. При неуверенном распознавании подтверди разделение перед экспортом.'],
+ ['Коррекция изображений','Обработка в камере действует на следующие снимки. Для отдельной страницы открой миниатюру и выбери «Фильтр». Для фотографий попробуй «Оригинал».'],
+ ['Ручное редактирование границ','Открой страницу черновика, нажми «Границы». Перемести углы и точки вдоль краёв, затем нажми «Применить». У края кадра ставь точки на видимую границу. «Весь кадр» отключает обрезку.'],
+ ['Просмотр и редактирование PDF','Открой PDF. Листай свайпом при обычном масштабе или введи номер. «Переместить» меняет позицию. Поворот, перемещение и удаление сохраняются сразу. Отменить последнее изменение можно до закрытия.'],
+ ['Продолжение документа','Дважды нажми имя PDF или открой меню документа. Подтверди продолжение. После сохранения следующая съёмка начнётся отдельно. Удерживай имя две секунды для переименования.'],
+ ['Экспорт','PDF сохраняет изображения. JPG и PNG можно получить архивом. Word и Google Docs требуют OCR. При отсутствии авторизации Google открой экспортированный DOCX вручную в Google Docs. Проверь текст.'],
+ ['Облако','Облако вверху открывает выбор хранилища. Для прямого доступа к Drive нужен OAuth. OneDrive и Dropbox работают через синхронизированную папку или системную отправку. При сбое проверь локальную копию.'],
+ ['Резервное копирование','До создания PDF открой настройки и скачай резервную копию пакета. Готовые документы скачивай отдельно через меню. Не очищай данные сайта.'],
+ ['Восстановление','После перезапуска открой черновик. Для восстановления из копии сначала сохрани текущую работу, затем выбери восстановление в настройках.'],
+ ['Решение проблем','Разреши доступ к камере, проверь свободное место. При ошибке обработки попробуй облегчённый режим в диагностике. Для обновления закрой камеру и открой настройки.'],
+ ['Конфиденциальность','Снимки и обработка локальны. Облачное подключение может отправлять оригиналы и экспорт. Не включай его для конфиденциальных материалов без разрешения. Системная отправка передаёт файл выбранному приложению.'],
+ ['Ограничения','Не закрывай браузер во время записи. Предел пакета — 200 страниц, до 300 при доступных ресурсах. Разворот занимает две страницы. PDF других программ нельзя редактировать. OCR, сгиб, границы и ориентация могут определяться ошибочно.'],
+ ['История версий','4.0 Beta — библиотека, папки, съёмка разворотов, перестановка страниц. 3.7.6 — значок и обновление PWA. 3.6 — ручная коррекция границ.']
+];
+function mountStudio(){
+ document.body.classList.add('studio');
+ const header=document.querySelector('header'),library=$('filesView'),camera=$('cameraDialog'),capture=$('captureView');
+ const settings=el4('dialog',null,'sheet4');
+ settings.innerHTML='<div class="line4"><strong>Настройки</strong><form method="dialog"><button class="action">Закрыть</button></form></div><label>Тема <select id="theme4"><option value="auto">Системная</option><option value="light">Светлая</option><option value="dark">Тёмная</option></select></label><label>Интерфейс <select id="dir4"><option value="ltr">LTR</option><option value="rtl">RTL</option></select></label><details id="diag4"><summary>Диагностика</summary></details>';
+ document.body.append(settings);
+ for(const id of ['backupBtn','restoreBtn','updateBtn','draftPDF','draftShare']){
+  const b=$(id);b.className='action';settings.append(b)
+ }
+ $('diag4').append(document.querySelector('.resource-panel'));
+ document.querySelector('.main').prepend($('resourceWarning'));
+ for(const id of ['theme4','dir4']){
+  const b=$(id);b.value=localStorage.getItem(id)||b.value;
+  b.onchange=()=>{localStorage.setItem(id,b.value);if(id==='dir4')document.dir=b.value;else document.documentElement.dataset.theme=b.value};b.onchange()
+ }
+ const cloud=$('storageBtn'),help=$('helpBtn');
+ for(const [b,k,n] of [[cloud,'cloud','Хранилище'],[help,'help','Справка'],[$('cameraBtn'),'camera','Камера'],[$('closeCamera'),'close','Закрыть']]){
+  b.className='action';b.innerHTML=icon(k);b.setAttribute('aria-label',n);b.title=n
+ }
+ header.append(cloud,act('Настройки',()=>settings.showModal(),'settings'),help);
+ const content=$('helpDialog').querySelector('.help-content');
+ for(const [name,txt] of help4){const part=el4('details');part.append(el4('summary',name),el4('p',txt));content.append(part)}
+ const storage=$('storageDialog'),sync=()=>storage.querySelector('.drive-config').hidden=!storage.querySelector('[value=gdrive]').checked;
+ storage.onchange=sync;cloud.addEventListener('click',sync);
+ const top=el4('div',null,'dashboard');
+ top.innerHTML='<input type="search" id="search4" placeholder="Поиск документов" aria-label="Поиск документов"><div id="actions4"></div><div id="folders4"></div><div class="line4"><select aria-label="Сортировка" id="sort4"><option value="saved">Изменены</option><option value="created">Созданы</option><option value="name">По имени</option></select><button class="action" id="select4">Выбрать</button><button class="action" id="move4" hidden></button></div><button id="resume4" class="action" hidden></button><input hidden id="pdf4" type="file" accept="application/pdf">';
+ library.append(top,$('savedFiles'),$('cameraBtn'));
+ const layout=act('Сетка',()=>{grid=!grid;$('savedFiles').classList.toggle('grid4',grid);layout.innerHTML=icon(grid?'list':'grid');layout.setAttribute('aria-label',grid?'Список':'Сетка')},'grid');
+ $('sort4').parentElement.append(layout);
+ $('sort4').onchange=$('search4').oninput=()=>renderFiles();
+ $('select4').onclick=()=>{selecting=!selecting;checked.clear();selectionBar();renderFiles()};
+ $('move4').onclick=()=>moveFiles([...checked]);
+ $('resume4').onclick=()=>{switchTab('capture');renderAll()};
+ function quick(label,k,fn){const b=act(label,fn,k);b.append(el4('span',label));$('actions4').append(b)}
+ quick('Файлы','file',()=>$('pdf4').click());$('pdf4').onchange=async e=>{const f=e.target.files[0];e.target.value='';await importPDF(f)};
+ quick('Изображения','image',async()=>{if(shots.length||appendSession)return homeCamera();$('fileInput').click()});
+ quick('Новая папка','folder',async()=>{const name=prompt('Имя папки')?.trim();if(!name||folders.includes(name)||name==='Документы')return;folders.push(name);await dbPut('meta','folders4',folders);folderBar()});
+ dbGet('meta','folders4').then(f=>{folders=f||[];folderBar()});
+ const tools=el4('div',null,'line4 editor4');
+ const fold=act('Сгиб',()=>reviewFold(getShot()));fold.id='fold4';
+ const filter=act('Фильтр',()=>filterMenu(true));filter.id='pageFilter4';
+ tools.append(act('Документы',()=>switchTab('files')),act('Камера',homeCamera,'camera'),filter,fold,act('Готово',chooseFormat));
+ capture.prepend(tools);
+ $('processBtn').onclick=$('quickProcess').onclick=chooseFormat;
+ $('processBtn').hidden=true;
+ const head=camera.querySelector('.dialog-head'),flash=act('Вспышка',()=>{},'flash');flash.id='flash4';flash.hidden=true;
+ head.prepend($('closeCamera'));head.append(flash,act('Обработка',()=>filterMenu(false),'filter'),act('Качество',()=>menu('Качество',[['Высокое',()=>options4.quality=.96],['Обычное',()=>options4.quality=.86],['Экономное',()=>options4.quality=.72]]),'image'),act('Настройки камеры',()=>menu('Камера',[['Слева направо',()=>options4.rtl=false],['Справа налево',()=>options4.rtl=true],['Камера устройства',()=>$('nativeCamera').click()],['Добавить изображения',()=>$('fileInput').click()],['Расширить до 300 страниц',()=>$('extendBatch').click()]]),'settings'));
+ const strip=el4('div',null,'line4 modes4');strip.innerHTML='<button class="action" id="page4">Страница</button><button class="action" id="book4">Книга</button>';
+ const controls=camera.querySelector('.camera-controls');controls.before(strip);
+ $('page4').onclick=()=>{options4.book=false;studioMeta()};$('book4').onclick=()=>{options4.book=true;studioMeta()};
+ const right=el4('div',null,'done4'),undo=act('Отменить снимок',undoShot,'undo');undo.id='undo4';
+ $('cameraReview').replaceChildren(el4('img'),$('cameraCount'));$('cameraReview').firstChild.id='thumb4';
+ right.append($('cameraReview'),$('cameraDone'));controls.prepend(undo);controls.append(right);
+ viewerTools();resetOptions();switchTab('files');if(shots.length)toast('Черновик восстановлен')
+}
+function filterMenu(page){
+ menu('Обработка',Object.entries(filters4).map(([k,n])=>[n,()=>{
+  if(!page){options4.filter=k;return}
+  const s=getShot();if(!s||busy||running.has(s.id)||cornerEdit)return toast('Заверши редактирование или обработку');
+  s.filter=k;invalidate(s)
+ }]))
+}
+async function undoShot(){
+ if(busy||capturePending||!shots.length)return;
+ const last=shots.at(-1),group=last.spread?.group,remove=group?shots.filter(s=>s.spread?.group===group):[last];
+ if(remove.some(s=>running.has(s.id)))return;
+ if(!confirm('Удалить последний снимок?'))return;
+ const old=shots;shots=shots.filter(s=>!remove.includes(s));
+ try{await saveCheckpoint(null,null,remove.flatMap(s=>[s.id,processedKey(s,regions(s)[0])]))}catch(e){shots=old;throw e}
+ selected=shots.at(-1)?.id||null;renderAll()
+}

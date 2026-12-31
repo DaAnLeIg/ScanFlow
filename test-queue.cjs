@@ -12,7 +12,7 @@ assert.equal(run('normalizeShot({mode:"single",imageVersion:34,ocrGeometry:34,oc
 const before=run('ocrCalls');await run('exportFormat("html")');assert.equal(run('ocrCalls'),before);const html=fs.readFileSync('index.html','utf8');assert.ok(!html.includes('data-export="html"'));assert.ok(html.includes('id="fullFrameBtn"')&&html.includes('id="updateBtn"'));console.log('PASS: 3.4 migration retains OCR edits, HTML export removed, crop override and refresh controls present');
 assert.ok(!html.includes('id="shotCount"')&&!html.includes('id="estimatedPages"')&&!html.includes('id="completeCount"'));assert.ok(html.includes('id="cameraDone"'));assert.ok(html.includes('id="nativeCamera"')&&html.includes('id="cameraInput"'));assert.equal(run('compareVersions("3.10","3.9")'),1);assert.equal(run('compareVersions("3.6.0","3.6")'),0);assert.equal(run('compareVersions("3.5.1","3.6")'),-1);
 await run(`(async()=>{
- let events=[],resolveCapture;cameraStop=()=>{events.push('stop');cameraStream=null};exportFormat=async(f,fromCamera)=>{if(cameraStream||capturePending||!fromCamera||f!=='pdf')throw Error('premature PDF');events.push(f)};startContourPreview=()=>{};stopContourPreview=()=>{};renderMeta=()=>{};shots=[{id:'prior'}];captureFailures=0;cameraStream={};$('cameraDialog').open=true;capturePending=1;captureTail=new Promise(r=>resolveCapture=r);
+ switchTab=()=>{};globalThis.chooseFormat=()=>exportFormat('pdf',true);let events=[],resolveCapture;cameraStop=()=>{events.push('stop');cameraStream=null};exportFormat=async(f,fromCamera)=>{if(cameraStream||capturePending||!fromCamera||f!=='pdf')throw Error('premature PDF');events.push(f)};startContourPreview=()=>{};stopContourPreview=()=>{};renderMeta=()=>{};shots=[{id:'prior'}];captureFailures=0;cameraStream={};$('cameraDialog').open=true;capturePending=1;captureTail=new Promise(r=>resolveCapture=r);
  let done=finishCameraPDF();await finishCameraPDF();if(events.length)throw Error('export before pending capture stored');shots.push({id:'last'});capturePending=0;resolveCapture();await done;if(events.join(',')!=='stop,pdf'||$('cameraDialog').open||cameraFinishing)throw Error('camera completion failed');
  events=[];shots=[];captureTail=Promise.resolve();captureFailures=0;await finishCameraPDF();if(events.length)throw Error('empty PDF');
  shots=[{id:'safe'}];captureFailures=1;cameraStream={};$('cameraDialog').open=true;confirm=()=>false;await finishCameraPDF();if(events.length||!$('cameraDialog').open||!shots.length)throw Error('failed capture silently exported');confirm=()=>true;await finishCameraPDF();if(events.join(',')!=='stop,pdf')throw Error('confirmed partial PDF not exported');
@@ -149,7 +149,7 @@ console.log('PASS: PDF atomic success/rollback, confidence preservation, single 
  vm.runInContext(code,box);
  await vm.runInContext(`(async()=>{
   const d=new Date(2026,11,27,0,5);
-  if(timestampedName('Новый документ.pdf',d)!=='Новый документ_20261227_0005.pdf')throw Error('timestamp midnight');
+  if(timestampedName('Новый документ.pdf',d)!=='20261227_0005.pdf')throw Error('timestamp midnight');
   if(fileTimestamp(new Date(2026,0,2,23,59))!=='20260102_2359')throw Error('timestamp padding');
   localExportKeys=async()=>['export:old:Book_20261227_1800.pdf','export:other:book_20261227_1800 (1).pdf'];
   dbGet=async()=>null;

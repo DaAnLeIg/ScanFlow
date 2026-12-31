@@ -26,6 +26,22 @@ await append();await p.reload();await wait('document.body.classList.contains("st
 await append();await snap();await click('closeCamera');await wait('!running.size && !busy');await p.reload();await wait('document.body.classList.contains("studio") && !busy');await click('cameraBtn');await click('batchChoice [value=cancel]');assert.equal(await ev('shots.length'),1);await click('cameraBtn');await click('batchChoice [value=resume]');await wait('cameraDialog.open');assert.equal(await ev('appendSession.key'),key);await click('closeCamera');await ev("switchTab('files')");
 await click('cameraBtn');await click('batchChoice [value=save]');await wait('cameraDialog.open&&!appendSession');assert.equal(await ev('combinedPages().length'),0);console.log('append saved');
 await snap();await click('closeCamera');await ev("switchTab('files')");await click('cameraBtn');await click('batchChoice [value=save]');await click('documentNameSave');await wait('cameraDialog.open&&!shots.length');
-const counts=await ev('(async()=>Promise.all((await localExportKeys()).map(async k=>[k,(await dbGet("images",k)).index.parts.length])))()');console.log(counts);assert.equal(counts.length,2);assert.equal(new Map(counts).get(key),2);assert.equal(counts.find(([k])=>k!==key)[1],1);assert.deepEqual(errors,[]);
+const counts=await ev('(async()=>Promise.all((await localExportKeys()).map(async k=>[k,(await dbGet("images",k)).index.parts.length])))()');console.log(counts);assert.equal(counts.length,2);assert.equal(new Map(counts).get(key),2);assert.equal(counts.find(([k])=>k!==key)[1],1);await click('closeCamera');
+await ev('openSavedPDF(null,exportName('+JSON.stringify(key)+'),'+JSON.stringify(key)+')');
+await wait('viewerState?.count===2');
+await ev('editViewerPage(1)');assert.equal(await ev('viewerState.page'),1);
+await ev('editViewerPage("rotate")');assert.equal(await ev('viewerState.rotation(1)'),90);
+p.once('dialog',d=>d.accept());await ev('editViewerPage("delete")');assert.equal(await ev('viewerState.count'),1);
+await ev('editViewerPage("undo")');assert.equal(await ev('viewerState.count'),2);
+await ev('firstPageDialog.close()');await wait('!viewerState');
+await ev('openSavedPDF(null,exportName('+JSON.stringify(key)+'),'+JSON.stringify(key)+')');
+assert(await ev('!viewerState.undo && viewerState.rotation(1)===90'));
+await ev('firstPageDialog.close()');await wait('!viewerState');
+await click('cameraBtn');await click('book4');await wait('cameraVideo.videoWidth && !captureBtn.disabled');await click('captureBtn');
+await wait('shots.length===2&&!capturePending');assert.equal(await ev('exposureCount()'),1);
+await click('cameraReview');await wait('!running.size && !cameraDialog.open');
+await click('fold4');await p.locator('.sheet4[open] button').last().click();
+await wait('!running.size && !shots.some(p=>p.spread.uncertain)');
+assert.deepEqual(errors,[]);console.log('PASS: browser lifecycle, recovery, viewer history and spread editing');
 } catch(e){console.error(e,await ev('[document.body.innerText.slice(-360),shots.length,busy,!!appendSession]'));process.exitCode=1}finally{await b.close()}
 })();

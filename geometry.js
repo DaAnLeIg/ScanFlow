@@ -586,7 +586,7 @@ function printedToneMask(lum,w,h,reference){
  return {mask,w:W,h:H}
 }
 
-function normalizePaper(data,w,h){
+function normalizePaper(data,w,h,shadow=false){
  const clamp=(v,a,b)=>Math.max(a,Math.min(b,v)),tile=Math.max(24,Math.min(64,Math.round(Math.min(w,h)/15))),nx=clamp(Math.round(w/tile),5,42),ny=clamp(Math.round(h/tile),5,56),n=nx*ny;
  const bg=new Float32Array(n),noise=new Float32Array(n),cr=new Float32Array(n),cb=new Float32Array(n),protect=new Float32Array(n),lum=new Uint8Array(w*h);
  for(let i=0;i<lum.length;i++)lum[i]=Math.round(.299*data[i*4]+.587*data[i*4+1]+.114*data[i*4+2]);
@@ -633,15 +633,15 @@ function normalizePaper(data,w,h){
    const left=k-(x>0?1:0),right=k+(x<w-1?1:0),up=k-(y>0?w:0),down=k+(y<h-1?w:0);
    const filtered=(8*l+lum[left]+lum[right]+lum[up]+lum[down])/12;
    const deficit=Math.max(0,paper-filtered-threshold);
-   out[k]=clamp(255-deficit*4,0,255);weight[k]=Math.round(255*(1-p));
+   out[k]=clamp(255-deficit*(shadow?3.2:4),0,255);weight[k]=Math.round(255*(1-p));
   }
  }
- for(let y=0;y<h;y++)for(let x=0;x<w;x++){let k=y*w+x,o=k*4,f=weight[k]/255;if(!f)continue;let l=out[k],avg=(out[k-(x>0?1:0)]+out[k+(x<w-1?1:0)]+out[k-(y>0?w:0)]+out[k+(y<h-1?w:0)])/4;let value=clamp(l+clamp(.35*(l-avg),-20,20),0,255);for(let z=0;z<3;z++)data[o+z]=Math.round(data[o+z]*(1-f)+value*f)}
+ for(let y=0;y<h;y++)for(let x=0;x<w;x++){let k=y*w+x,o=k*4,f=weight[k]/255;if(!f)continue;let l=out[k],avg=(out[k-(x>0?1:0)]+out[k+(x<w-1?1:0)]+out[k-(y>0?w:0)]+out[k+(y<h-1?w:0)])/4;let value=clamp(l+clamp((shadow?.12:.35)*(l-avg),-20,20),0,255);for(let z=0;z<3;z++)data[o+z]=Math.round(data[o+z]*(1-f)+value*f)}
  return data
 }
 function improve(data,w,h,kind='smart'){
  if(kind==='original')return data;
- if(kind==='smart'||kind==='shadow')return normalizePaper(data,w,h);
+ if(kind==='smart'||kind==='shadow')return normalizePaper(data,w,h,kind==='shadow');
  if(kind==='color'){
   for(let i=0;i<data.length;i+=4)for(let j=i;j<i+3;j++)data[j]=clamp((data[j]-128)*1.06+128,0,255);
   return data

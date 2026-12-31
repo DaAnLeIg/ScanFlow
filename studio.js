@@ -40,7 +40,7 @@ async function libraryKeys(keys){
 }
 async function continuePDF(key){
  if(!confirm('Продолжить сканирование в «'+exportName(key)+'»?'))return;
- if(shots.length)return homeCamera();
+ if(shots.length)return toast('Сначала заверши текущий черновик.',true);
  await releaseEmptyAppend();resetOptions();await beginAppend(key)
 }
 function libraryRow({key,name,blob,row,cover,label,title,info,root,open}){
@@ -100,7 +100,7 @@ function studioMeta(){
 }
 function configureFlash(){
  const track=cameraStream?.getVideoTracks()[0],caps=track?.getCapabilities?.()||{},b=$('flash4');
- b.hidden=!caps.torch;
+ b.hidden=!caps.torch;b.classList.remove('active4');
  let on=false;
  b.onclick=async()=>{try{await track.applyConstraints({advanced:[{torch:!on}]});on=!on;b.classList.toggle('active4',on)}catch{b.hidden=true}}
 }
@@ -118,7 +118,7 @@ function detectFold(c){
  return {split:pos,uncertain:best<10||w<h}
 }
 async function storeSpread(shot,f,c,opt){
- if(shots.length+2>batchLimit)throw Error('Для разворота нужны две свободные страницы');
+ if(exposureCount()>=batchLimit)throw Error('Для разворота нужны две свободные страницы');
  const group=uid(),fold=detectFold(c);
  const pair=(opt.rtl?['right','left']:['left','right']).map((side,i)=>{
   const part=side==='left'?{x:0,w:fold.split}:{x:fold.split,w:1-fold.split};
@@ -248,7 +248,7 @@ const help4=[
  ['Восстановление','После перезапуска открой черновик. Для восстановления из копии сначала сохрани текущую работу, затем выбери восстановление в настройках.'],
  ['Решение проблем','Разреши доступ к камере, проверь свободное место. При ошибке обработки попробуй облегчённый режим в диагностике. Для обновления закрой камеру и открой настройки.'],
  ['Конфиденциальность','Снимки и обработка локальны. Облачное подключение может отправлять оригиналы и экспорт. Не включай его для конфиденциальных материалов без разрешения. Системная отправка передаёт файл выбранному приложению.'],
- ['Ограничения','Не закрывай браузер во время записи. Предел пакета — 200 страниц, до 300 при доступных ресурсах. Разворот занимает две страницы. PDF других программ нельзя редактировать. OCR, сгиб, границы и ориентация могут определяться ошибочно.'],
+ ['Ограничения','Не закрывай браузер во время записи. Предел пакета — 200 снимков, до 300 при доступных ресурсах. Разворот даёт две страницы. PDF других программ нельзя редактировать. OCR, сгиб, границы и ориентация могут определяться ошибочно.'],
  ['История версий','4.0 Beta — библиотека, папки, съёмка разворотов, перестановка страниц. 3.7.6 — значок и обновление PWA. 3.6 — ручная коррекция границ.']
 ];
 function mountStudio(){
@@ -286,13 +286,13 @@ function mountStudio(){
  $('resume4').onclick=()=>{switchTab('capture');renderAll()};
  function quick(label,k,fn){const b=act(label,fn,k);b.append(el4('span',label));$('actions4').append(b)}
  quick('Файлы','file',()=>$('pdf4').click());$('pdf4').onchange=async e=>{const f=e.target.files[0];e.target.value='';await importPDF(f)};
- quick('Изображения','image',async()=>{if(shots.length||appendSession)return homeCamera();$('fileInput').click()});
+ quick('Изображения','image',async()=>{if(shots.length||appendSession)return toast('Сначала заверши текущий черновик.',true);resetOptions();$('fileInput').click()});
  quick('Новая папка','folder',async()=>{const name=prompt('Имя папки')?.trim();if(!name||folders.includes(name)||name==='Документы')return;folders.push(name);await dbPut('meta','folders4',folders);folderBar()});
  dbGet('meta','folders4').then(f=>{folders=f||[];folderBar()});
  const tools=el4('div',null,'line4 editor4');
  const fold=act('Сгиб',()=>reviewFold(getShot()));fold.id='fold4';
  const filter=act('Фильтр',()=>filterMenu(true));filter.id='pageFilter4';
- tools.append(act('Документы',()=>switchTab('files')),act('Камера',homeCamera,'camera'),filter,fold,act('Готово',chooseFormat));
+ tools.append(act('Документы',()=>switchTab('files')),act('Камера',()=>shots.length?cameraStart():homeCamera(),'camera'),filter,fold,act('Готово',chooseFormat));
  capture.prepend(tools);
  $('processBtn').onclick=$('quickProcess').onclick=chooseFormat;
  $('processBtn').hidden=true;

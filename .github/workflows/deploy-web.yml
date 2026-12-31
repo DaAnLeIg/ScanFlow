@@ -27,6 +27,13 @@ jobs:
           cp index.html style.css studio.js app.js export.js geometry.js geometry-worker.js manifest.webmanifest service-worker.js release.json PRIVACY.md _site/
           cp -r icons _site/
           touch _site/.nojekyll
+      - name: Stage PDF.js for local PDF rasterization
+        run: |
+          npm install --prefix "$RUNNER_TEMP/pdf" --ignore-scripts --omit=optional --no-save pdfjs-dist@5.4.296
+          mkdir -p _site/pdfjs/build
+          src="$RUNNER_TEMP/pdf/node_modules/pdfjs-dist"
+          cp "$src"/build/{pdf,pdf.worker}.mjs _site/pdfjs/build/
+          cp -R "$src"/{cmaps,standard_fonts,wasm,LICENSE} _site/pdfjs/
       - name: Stage same-origin OCR engine and models
         run: bash stage-ocr.sh _site/ocr
       - uses: actions/upload-pages-artifact@v3

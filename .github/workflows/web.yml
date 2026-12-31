@@ -16,6 +16,13 @@ jobs:
           node test-geometry.cjs
           node test-queue.cjs
           node test-studio.cjs
+      - name: Stage PDF.js for local PDF rasterization
+        run: |
+          npm install --prefix "$RUNNER_TEMP/pdf" --ignore-scripts --omit=optional --no-save pdfjs-dist@5.4.296
+          mkdir -p pdfjs/build
+          src="$RUNNER_TEMP/pdf/node_modules/pdfjs-dist"
+          cp "$src"/build/{pdf,pdf.worker}.mjs pdfjs/build/
+          cp -R "$src"/{cmaps,standard_fonts,wasm,LICENSE} pdfjs/
       - run: npm install --no-save --ignore-scripts playwright@1.56.1
       - run: |
           git fetch --depth=1 origin 9b5810116884837cb875e326c5899fe2227d495f

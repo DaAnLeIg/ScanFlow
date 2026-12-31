@@ -117,6 +117,30 @@ p.once('dialog',d=>d.accept());await click('delete4');await wait('!batchWorking&
 assert.deepEqual(await ev('localExportKeys()'),beforeKeys.filter(k=>!chosen.includes(k)));
 await boxes.first().check();await p.fill('#search4','missing-file');await wait('!checked.size');await p.fill('#search4','.');await wait('savedFiles.querySelectorAll(".doc4").length>=3');
 console.log('PASS: permanent checkboxes, single file, batch ZIP bytes, cancel, selected-only removal, search reset');
+const draftIds=await ev('shots.map(s=>s.id)');
+const filterCopy=async()=>{
+ await p.locator('.sheet4[open]').getByRole('button',{name:'Оттенки серого',exact:true}).click();
+ await wait('!batchWorking&&!checked.size')
+};
+const picture=await ev(`(()=>{const c=newCanvas(128,128);c.getContext('2d').fillStyle='red';c.getContext('2d').fillRect(0,0,128,128);return c.toDataURL().split(',')[1]})()`);
+await p.setInputFiles('#pdf4',{name:'sample.png',mimeType:'image/png',buffer:Buffer.from(picture,'base64')});
+await p.locator('input[value$=":sample.png"]').check();await click('enhance4');await filterCopy();
+assert.deepEqual(await ev(`(async()=>Promise.all(['sample.png','sample — улучшено.png'].map(async n=>{
+ const k=(await localExportKeys()).find(k=>exportName(k)===n);
+ const c=await coverCanvas(await readSavedExport(k),128);
+ return [...c.getContext('2d').getImageData(4,4,1,1).data].slice(0,3)
+})))()`),[[255,0,0],[76,76,76]]);
+const fixture=await b.newPage();await fixture.setContent('<p>External</p><p style="break-before:page">Two</p>');
+await p.setInputFiles('#pdf4',{name:'outside.pdf',mimeType:'application/pdf',buffer:await fixture.pdf()});await fixture.close();
+await filterCopy();
+await p.locator('input[value$=":outside — улучшено.pdf"]').check();
+const digest=()=>ev(`(async()=>crc32(new Uint8Array(await (await readSavedExport((await localExportKeys()).find(k=>exportName(k)==='outside — улучшено.pdf'))).arrayBuffer())))()`);
+const originalCRC=await digest();
+await click('enhance4');await filterCopy();assert.equal(await digest(),originalCRC);
+const improved=p.locator('.doc4').filter({hasText:'outside — улучшено — улучшено.pdf'});
+await improved.locator('.scan-cover').click();await wait('viewerState?.count===2');await ev('firstPageDialog.close()');
+assert.deepEqual(await ev('shots.map(s=>s.id)'),draftIds);
+console.log('PASS: photo pixels, two-page external PDF, saved PDF copy, original bytes and draft');
 await click('helpBtn');await wait('helpDialog.open');await click('closeHelp');
 await p.getByRole('button',{name:'Настройки',exact:true}).click();await p.selectOption('#theme4','dark');await p.selectOption('#dir4','rtl');
 await p.getByRole('button',{name:'Закрыть',exact:true}).click();

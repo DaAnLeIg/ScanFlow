@@ -208,3 +208,13 @@
 .studio .header #storageBtn{margin:0}
 .studio #firstPageDialog .viewerTools4{flex-wrap:wrap;justify-content:center}
 .studio .panel-header .pill,.studio .corner-hint,.studio .photo-meta span{color:var(--muted);background:var(--bg)}
+
+.studio .empty4{grid-column:1/-1;display:grid;justify-items:center;gap:8px;padding:clamp(24px,11vh,110px) 8px 24px;text-align:center;font-size:14px}
+.studio .empty4 strong{font-size:18px;color:var(--ink)}
+.studio .doc4{cursor:pointer}
+.studio .doc4>div{min-width:0;overflow-wrap:anywhere}
+.studio .doc4 input[type=checkbox]{width:21px;height:21px;accent-color:#087c60}
+.studio #folders4 .active4{box-shadow:inset 0 0 0 1px var(--teal)}
+.studio #search4{font-size:16px}
+.studio #cameraBtn{bottom:calc(20px + env(safe-area-inset-bottom))}
+.studio .sheet4 .action{min-height:44px}

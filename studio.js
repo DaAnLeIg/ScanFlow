@@ -30,9 +30,28 @@ function menu(title,options){
  return d
 }
 let libraryMeta=new Map(),folders=[],folder='',checked=new Set(),selecting=false,grid=false,docsRequested=false;
-async function libraryKeys(keys){
+function openFolder(name){
+ folder=name;$('search4').value='';folderBar()
+}
+async function revealSaved(name){
+ const key=(await localExportKeys()).find(k=>exportName(k)===name);
+ if(!key)return;
+ const data=await dbGet('meta','file:'+key);
+ openFolder(data?.folder||'');
+ checked.clear();selecting=false;selectionBar()
+}
+function emptyLibrary(root){
+ const search=$('search4').value.trim();
+ const box=el4('div',null,'empty4');
+ box.append(el4('strong',search?'Ничего не найдено':folder?'Папка пока пуста':'Здесь появятся документы'));
+ if(search)box.append(act('Сбросить поиск',()=>{openFolder(folder);renderFiles()}));
+ else box.append(el4('span','Нажми кнопку камеры или импортируй снимки.'));
+ root.replaceChildren(box)
+}
+async function libraryKeys(keys,generation){
  const q=$('search4').value.trim().toLowerCase(),sort=$('sort4').value;
  const entries=await Promise.all(keys.map(async k=>[k,await dbGet('meta','file:'+k)||{}]));
+ if(generation!==fileRenderId)return [];
  libraryMeta=new Map(entries);
  return keys.filter(k=>!k.endsWith('.scanflow')&&exportName(k).toLowerCase().includes(q)&&(q||(libraryMeta.get(k).folder||'')===folder))
  .sort((a,b)=>sort==='name'?exportName(a).localeCompare(exportName(b),undefined,{numeric:true}):
@@ -58,7 +77,10 @@ function libraryRow({key,name,blob,row,cover,label,title,info,root,open}){
  title.onclick=()=>{if(held)return;if(!open||selecting)return view();if(tap){clearTimeout(tap);tap=null;continuePDF(key)}else tap=setTimeout(()=>{tap=null;view()},340)};
  title.tabIndex=0;title.onkeydown=e=>{if(e.key==='Enter')view()};info.onclick=view;label.append(title,info);
  if(selecting){const box=el4('input');box.type='checkbox';box.checked=checked.has(key);box.onchange=toggle;box.setAttribute('aria-label',name);row.append(box);cover.addEventListener('click',e=>{e.stopImmediatePropagation();toggle()},true)}
- row.append(cover,label,act('Действия',()=>fileMenu(key,blob),'more'));root.append(row)
+ row.append(cover,label);
+ if(!selecting)row.append(act('Действия',()=>fileMenu(key,blob),'more'));
+ row.onclick=e=>{if(e.target===row||e.target===label)view()};
+ root.append(row)
 }
 function fileMenu(key,blob){
  const name=exportName(key),pdf=/\.pdf$/i.test(name);
@@ -69,7 +91,7 @@ function fileMenu(key,blob){
  ['Сохранить на устройство',async()=>downloadBlob(await readSavedExport(key),name)],
  ['Поделиться',()=>shareSaved(key,name)],[cloudFolder||canDocs()?'В облако':'Настроить облако',()=>cloudFolder||canDocs()?sendSavedCloud(key,name):$('storageBtn').click()],
  ['Свойства',()=>sheet(name).append(el4('p',fileBytes(blob.size)+' · '+(libraryMeta.get(key)?.folder||'Документы')))],
- ['Удалить',async()=>{if(busy||cloudPending||appendSession?.key===key)return toast('Заверши текущую операцию');if(confirm('Удалить «'+name+'» с устройства?')){await deleteSavedExport(key);checked.delete(key);renderFiles()}}]])
+ ['Удалить',async()=>{if(busy||cloudPending||appendSession?.key===key)return toast('Заверши текущую операцию');if(confirm('Удалить «'+name+'» с устройства?')){await deleteSavedExport(key);checked.delete(key);selectionBar();renderFiles()}}]])
 }
 function moveFiles(keys){
  menu('Переместить в', ['',...folders].map(f=>[f||'Документы',async()=>{
@@ -82,7 +104,7 @@ function selectionBar(){
  $('select4').textContent=selecting?'Отмена':'Выбрать';$('move4').hidden=!checked.size;$('move4').textContent='Переместить ('+checked.size+')'
 }
 function folderBar(){
- $('folders4').replaceChildren(...['',...folders].map(f=>{let b=act(f||'Документы',()=>{folder=f;$('search4').value='';folderBar();renderFiles()});b.classList.toggle('active4',f===folder);return b}))
+ $('folders4').replaceChildren(...['',...folders].map(f=>{let b=act(f||'Документы',()=>{openFolder(f);renderFiles()});b.classList.toggle('active4',f===folder);return b}))
 }
 const filters4={smart:'Авто',original:'Оригинал',color:'Цветной документ',shadow:'Без теней',bw:'Чёрно-белый',gray:'Оттенки серого'};
 let options4={};
@@ -93,7 +115,8 @@ function studioMeta(){
  $('resume4').hidden=!shots.length;$('resume4').textContent='Открыть черновик · '+shots.length+' стр.'+(appendSession?' · '+exportName(appendSession.key):'');
  $('cameraDone').textContent=cameraFinishing?'…':'Готово';
  $('cameraCount').textContent=shots.length;
- const last=shots.at(-1);$('cameraReview').hidden=!last;$('undo4').disabled=!last||!!capturePending||busy||last.state==='processing';
+ const last=shots.at(-1);$('cameraReview').hidden=!last;$('undo4').disabled=!last||!!capturePending||busy||last.state==='processing'||!!(last.spread&&shots.some(s=>s.spread?.group===last.spread.group&&running.has(s.id)));
+ if(!last)$('thumb4').removeAttribute('src');
  if(last&&$('thumb4').getAttribute('src')!==last.thumb)$('thumb4').src=last.thumb;
  $('book4').classList.toggle('active4',!!options4.book);$('page4').classList.toggle('active4',!options4.book);
  $('fold4').hidden=!getShot()?.spread;$('pageFilter4').hidden=!shots.length;
@@ -276,7 +299,7 @@ const help4=[
  ['Решение проблем','Разреши доступ к камере, проверь свободное место. При ошибке обработки попробуй облегчённый режим в диагностике. Для обновления закрой камеру и открой настройки.'],
  ['Конфиденциальность','Снимки и обработка локальны. Облачное подключение может отправлять оригиналы и экспорт. Не включай его для конфиденциальных материалов без разрешения. Системная отправка передаёт файл выбранному приложению.'],
  ['Ограничения','Не закрывай браузер во время записи. Предел пакета — 200 снимков, до 300 при доступных ресурсах. Разворот даёт две страницы. PDF других программ нельзя редактировать. OCR, сгиб, границы и ориентация могут определяться ошибочно.'],
- ['История версий','4.0 Beta — библиотека, папки, съёмка разворотов, перестановка страниц. 3.7.6 — значок и обновление PWA. 3.6 — ручная коррекция границ.']
+ ['История версий','4.0.1 Beta — сохранение в выбранной папке и восстановление её после перезапуска. 4.0 Beta — библиотека, папки, съёмка разворотов, перестановка страниц. 3.7.6 — значок и обновление PWA. 3.6 — ручная коррекция границ.']
 ];
 function mountStudio(){
  document.body.classList.remove('boot4');document.body.classList.add('studio');
@@ -315,8 +338,8 @@ function mountStudio(){
  function quick(label,k,fn){const b=act(label,fn,k);b.append(el4('span',label));$('actions4').append(b)}
  quick('Файлы','file',()=>$('pdf4').click());$('pdf4').onchange=async e=>{const f=e.target.files[0];e.target.value='';await importPDF(f)};
  quick('Изображения','image',async()=>{if(shots.length||appendSession)return toast('Сначала заверши текущий черновик.',true);resetOptions();$('fileInput').click()});
- quick('Новая папка','folder',async()=>{const name=prompt('Имя папки')?.trim();if(!name||folders.includes(name)||name==='Документы')return;folders.push(name);await dbPut('meta','folders4',folders);folderBar()});
- dbGet('meta','folders4').then(f=>{folders=f||[];folderBar()});
+ quick('Новая папка','folder',async()=>{const name=prompt('Имя папки')?.trim();if(!name||folders.includes(name)||name==='Документы')return;const next=[...folders,name];await dbPut('meta','folders4',next);folders=next;openFolder(name);await renderFiles()});
+ dbGet('meta','folders4').then(f=>{folders=f||[];if(!folder&&folders.includes(shots[0]?.libraryFolder))folder=shots[0].libraryFolder;folderBar();renderFiles()});
  const tools=el4('div',null,'line4 editor4');
  const fold=act('Сгиб',()=>reviewFold(getShot()));fold.id='fold4';
  const filter=act('Фильтр',()=>filterMenu(true));filter.id='pageFilter4';
@@ -325,7 +348,7 @@ function mountStudio(){
  $('processBtn').onclick=$('quickProcess').onclick=chooseFormat;
  $('processBtn').hidden=true;
  const head=camera.querySelector('.dialog-head'),flash=act('Вспышка',()=>{},'flash');flash.id='flash4';flash.hidden=true;
- head.prepend($('closeCamera'));head.append(flash,act('Обработка',()=>filterMenu(false),'filter'),act('Качество',()=>menu('Качество',[['Высокое',()=>options4.quality=.96],['Обычное',()=>options4.quality=.86],['Экономное',()=>options4.quality=.72]]),'image'),act('Настройки камеры',()=>menu('Камера',[['Слева направо',()=>options4.rtl=false],['Справа налево',()=>options4.rtl=true],['Камера устройства',()=>$('nativeCamera').click()],['Добавить изображения',()=>$('fileInput').click()],['Расширить до 300 страниц',()=>$('extendBatch').click()]]),'settings'));
+ head.prepend($('closeCamera'));head.append(flash,act('Обработка',()=>filterMenu(false),'filter'),act('Качество',()=>menu('Качество',[['Высокое',()=>options4.quality=.96],['Обычное',()=>options4.quality=.86],['Экономное',()=>options4.quality=.72]]),'image'),act('Настройки камеры',()=>menu('Камера',[['Слева направо',()=>options4.rtl=false],['Справа налево',()=>options4.rtl=true],['Камера устройства',()=>$('nativeCamera').click()],['Добавить изображения',()=>$('fileInput').click()],['Расширить до 300 снимков',exposureCount()>=BASE_LIMIT&&batchLimit===BASE_LIMIT&&(()=>extendBatch())]]),'settings'));
  const strip=el4('div',null,'line4 modes4');strip.innerHTML='<button class="action" id="page4">Страница</button><button class="action" id="book4">Книга</button>';
  const controls=camera.querySelector('.camera-controls');controls.before(strip);
  $('page4').onclick=()=>{options4.book=false;studioMeta()};$('book4').onclick=()=>{options4.book=true;studioMeta()};

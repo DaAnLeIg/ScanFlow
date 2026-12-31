@@ -39,13 +39,19 @@ for(const [width,height] of [[320,640],[360,760],[760,360],[768,1024],[1440,900]
 }
 await p.setViewportSize({width:360,height:760});
 const snap=async()=>{await wait('cameraVideo.videoWidth && !captureBtn.disabled');await click('captureBtn');await wait('shots.length===1&&!capturePending')};
+p.once('dialog',d=>d.accept('Folder A'));
+await p.getByRole('button',{name:'Новая папка'}).click();
+await wait('folder==="Folder A"');
 await click('cameraBtn');await snap();await click('cameraDone');await p.getByRole('button',{name:'PDF',exact:true}).click();await click('documentNameSave');await wait('!busy&&!shots.length');
 const key=await ev('(async()=> (await localExportKeys())[0])()');assert.ok(key);console.log(key);
+assert.equal(await p.evaluate(async k=>(await dbGet('meta','file:'+k)).folder,key),'Folder A');
+await p.fill('#search4','missing-name');await p.getByRole('button',{name:'Сбросить поиск'}).click();
+await wait('savedFiles.querySelectorAll(".doc4").length===1');
 const append=async()=>{await ev('beginAppend('+JSON.stringify(key)+')');await wait('cameraDialog.open && appendSession!==null')};
 await append();await click('closeCamera');await wait('!busy&&!appendSession');await ev("switchTab('files')");await click('cameraBtn');await wait('cameraDialog.open');assert.equal(await ev('combinedPages().length'),0);await click('closeCamera');console.log('empty exit passed');
 await append();await p.reload();await wait('document.body.classList.contains("studio") && !busy');assert.equal(await ev('appendSession'),null);console.log('reload passed');
 await append();await snap();await click('closeCamera');await wait('!running.size && !busy');await p.reload();await wait('document.body.classList.contains("studio") && !busy');await click('cameraBtn');await click('batchChoice [value=cancel]');assert.equal(await ev('shots.length'),1);await click('cameraBtn');await click('batchChoice [value=resume]');await wait('cameraDialog.open');assert.equal(await ev('appendSession.key'),key);await click('closeCamera');await ev("switchTab('files')");
-await click('cameraBtn');await click('batchChoice [value=save]');await wait('cameraDialog.open&&!appendSession');assert.equal(await ev('combinedPages().length'),0);console.log('append saved');
+await click('cameraBtn');await click('batchChoice [value=save]');await wait('cameraDialog.open&&!appendSession');assert.equal(await ev('combinedPages().length'),0);assert.equal(await p.evaluate(async k=>(await dbGet('meta','file:'+k)).folder,key),'Folder A');console.log('append saved');
 await snap();await click('closeCamera');await ev("switchTab('files')");await click('cameraBtn');await click('batchChoice [value=save]');await click('documentNameSave');await wait('cameraDialog.open&&!shots.length');
 const counts=await ev('(async()=>Promise.all((await localExportKeys()).map(async k=>[k,(await dbGet("images",k)).index.parts.length])))()');console.log(counts);assert.equal(counts.length,2);assert.equal(new Map(counts).get(key),2);assert.equal(counts.find(([k])=>k!==key)[1],1);await click('closeCamera');
 await ev('openSavedPDF(null,exportName('+JSON.stringify(key)+'),'+JSON.stringify(key)+')');
@@ -83,7 +89,7 @@ for(const format of ['jpg','png','docx']){
 }
 assert(await ev('!canDocs()'));await ev('chooseFormat()');p.once('dialog',d=>d.dismiss());await p.getByRole('button',{name:'Google Docs',exact:true}).click();
 assert.equal(await ev('documentNameDialog.open'),false);
-await ev('switchTab("files")');await wait('savedFiles.querySelectorAll(".doc4").length>=5');
+await ev('switchTab("files")');await p.fill('#search4','.');await wait('savedFiles.querySelectorAll(".doc4").length>=5');
 await click('select4');await p.locator('#savedFiles input').first().click();await wait('checked.size===1');await click('select4');
 await click('helpBtn');await wait('helpDialog.open');await click('closeHelp');
 await p.getByRole('button',{name:'Настройки',exact:true}).click();await p.selectOption('#theme4','dark');await p.selectOption('#dir4','rtl');

@@ -91,6 +91,32 @@ assert(await ev('!canDocs()'));await ev('chooseFormat()');p.once('dialog',d=>d.d
 assert.equal(await ev('documentNameDialog.open'),false);
 await ev('switchTab("files")');await p.fill('#search4','.');await wait('savedFiles.querySelectorAll(".doc4").length>=5');
 await click('select4');await p.locator('#savedFiles input').first().click();await wait('checked.size===1');await click('select4');
+const boxes=p.locator('#savedFiles .pick4 input');
+const beforeKeys=await ev('localExportKeys()');
+assert.equal(await boxes.count(),beforeKeys.length);
+await boxes.first().check();
+const [one]=await Promise.all([p.waitForEvent('download'),click('download4')]);
+assert.equal(one.suggestedFilename(),await ev('exportName([...checked][0])'));
+await boxes.nth(1).check();
+const chosen=await ev('[...checked]');
+assert.equal(chosen.length,2);
+const [archive]=await Promise.all([p.waitForEvent('download'),click('download4')]);
+const data=require('node:fs').readFileSync(await archive.path());
+const entriesInZip=await p.evaluate(async raw=>{
+ const zip=await unzipStored(new Blob([Uint8Array.from(atob(raw),s=>s.charCodeAt(0))]));
+ for(const k of checked){
+  const orig=await readSavedExport(k),entry=zip.get(exportName(k));
+  if(!entry||entry.size!==orig.size||crc32(new Uint8Array(await entry.arrayBuffer()))!==crc32(new Uint8Array(await orig.arrayBuffer())))throw Error('ZIP mismatch')
+ }
+ return zip.size
+},data.toString('base64'));
+assert.equal(entriesInZip,2);
+p.once('dialog',d=>d.dismiss());await click('delete4');
+assert.deepEqual(await ev('localExportKeys()'),beforeKeys);
+p.once('dialog',d=>d.accept());await click('delete4');await wait('!batchWorking&&!checked.size');
+assert.deepEqual(await ev('localExportKeys()'),beforeKeys.filter(k=>!chosen.includes(k)));
+await boxes.first().check();await p.fill('#search4','missing-file');await wait('!checked.size');await p.fill('#search4','.');await wait('savedFiles.querySelectorAll(".doc4").length>=3');
+console.log('PASS: permanent checkboxes, single file, batch ZIP bytes, cancel, selected-only removal, search reset');
 await click('helpBtn');await wait('helpDialog.open');await click('closeHelp');
 await p.getByRole('button',{name:'Настройки',exact:true}).click();await p.selectOption('#theme4','dark');await p.selectOption('#dir4','rtl');
 await p.getByRole('button',{name:'Закрыть',exact:true}).click();

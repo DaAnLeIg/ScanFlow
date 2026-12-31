@@ -31,7 +31,7 @@ function menu(title,options){
 }
 let libraryMeta=new Map(),folders=[],folder='',checked=new Set(),selecting=false,grid=false,docsRequested=false;
 function openFolder(name){
- folder=name;$('search4').value='';folderBar()
+ resetSelection();folder=name;$('search4').value='';folderBar()
 }
 async function revealSaved(name){
  const key=(await localExportKeys()).find(k=>exportName(k)===name);
@@ -68,7 +68,11 @@ function libraryRow({key,name,blob,row,cover,label,title,info,root,open}){
  const describe=count=>[meta.saved?new Date(meta.saved).toLocaleDateString('ru'):'Дата неизвестна',count?count+' стр.':null,name.split('.').pop().toUpperCase()].filter(Boolean).join(' · ');
  info.textContent=describe(n);
  if(!n)legacyPageCount(blob,name).then(count=>{if(count&&info.isConnected)info.textContent=describe(count)}).catch(()=>{});
- const toggle=()=>{if(checked.has(key))checked.delete(key);else checked.add(key);renderFiles();selectionBar()};
+ const toggle=()=>{
+  clearTimeout(tap);tap=null;
+  if(checked.has(key))checked.delete(key);else checked.add(key);
+  selecting=checked.size>0;selectionBar()
+ };
  const view=()=>selecting?toggle():open?open():cover.click();
  let hold,tap,held=false;
  title.oncontextmenu=e=>e.preventDefault();
@@ -76,9 +80,14 @@ function libraryRow({key,name,blob,row,cover,label,title,info,root,open}){
  title.onpointerup=title.onpointercancel=title.onpointerleave=()=>clearTimeout(hold);
  title.onclick=()=>{if(held)return;if(!open||selecting)return view();if(tap){clearTimeout(tap);tap=null;continuePDF(key)}else tap=setTimeout(()=>{tap=null;view()},340)};
  title.tabIndex=0;title.onkeydown=e=>{if(e.key==='Enter')view()};info.onclick=view;label.append(title,info);
- if(selecting){const box=el4('input');box.type='checkbox';box.checked=checked.has(key);box.onchange=toggle;box.setAttribute('aria-label',name);row.append(box);cover.addEventListener('click',e=>{e.stopImmediatePropagation();toggle()},true)}
- row.append(cover,label);
- if(!selecting)row.append(act('Действия',()=>fileMenu(key,blob),'more'));
+ const pick=el4('label',null,'pick4'),box=el4('input');
+ box.type='checkbox';box.value=key;box.checked=checked.has(key);box.onchange=toggle;
+ box.setAttribute('aria-label','Выбрать '+name);pick.append(box);
+ cover.addEventListener('click',e=>{if(selecting){e.stopImmediatePropagation();toggle()}},true);
+ const rail=el4('section',null,'rail4');
+ rail.append(pick,act('Действия',()=>fileMenu(key,blob),'more'));
+ row.classList.toggle('picked4',box.checked);
+ row.append(cover,label,rail);
  row.onclick=e=>{if(e.target===row||e.target===label)view()};
  root.append(row)
 }
@@ -101,7 +110,65 @@ function moveFiles(keys){
  }]))
 }
 function selectionBar(){
- $('select4').textContent=selecting?'Отмена':'Выбрать';$('move4').hidden=!checked.size;$('move4').textContent='Переместить ('+checked.size+')'
+ const count=checked.size;
+ $('select4').textContent=selecting?'Отмена':'Выбрать';
+ $('batchTools4').hidden=!selecting;
+ $('batchCount4').textContent='Выбрано '+count;
+ for(const id of ['move4','download4','delete4'])$(id).disabled=!count||batchWorking;
+ for(const box of qa('#savedFiles .pick4 input')){
+  box.checked=checked.has(box.value);
+  box.closest('.doc4').classList.toggle('picked4',box.checked)
+ }
+ $('savedFiles').classList.toggle('selecting4',selecting)
+}
+let batchWorking=false;
+function resetSelection(){
+ selecting=false;checked.clear();selectionBar()
+}
+async function downloadSelection(keys){
+ const used=new Set(),files=[];
+ for(const key of keys){
+  const blob=await readSavedExport(key);
+  if(!blob)throw Error('Файл недоступен. Обнови список.');
+  const original=exportName(key).replace(/[\\/]/g,'_');
+  if(keys.length===1)return downloadBlob(blob,original);
+  const split=original.lastIndexOf('.'),stem=split>0?original.slice(0,split):original,ext=original.slice(stem.length);
+  let name=original,i=1;
+  while(used.has(name.toLowerCase()))name=stem+' ('+(i++)+')'+ext;
+  used.add(name.toLowerCase());files.push([name,blob])
+ }
+ downloadBlob(await zipFiles(files),'ScanFlow_'+fileTimestamp()+'.zip')
+}
+// Commit the entire deletion or leave every selected document intact.
+function removeSelection(keys){
+ return new Promise((resolve,reject)=>{
+  const tx=db.transaction(['images','meta'],'readwrite'),images=tx.objectStore('images'),metadata=tx.objectStore('meta');
+  tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error||Error('Удаление отменено. Обнови список.'));
+  const project=metadata.get('project');
+  project.onsuccess=()=>{if(keys.includes(project.result?.appendSession?.key))tx.abort()};
+  for(const key of keys){
+   const req=images.get(key);
+   req.onsuccess=()=>{
+    const item=req.result;
+    if(!item){tx.abort();return}
+    if(archiveRecord(item))for(const part of [...item.index.parts,...(item.undo?.index?.parts||[])])images.delete(part.key);
+    images.delete(key);metadata.delete('file:'+key)
+   }
+  }
+ })
+}
+async function runSelection(remove){
+ const keys=[...checked];
+ if(!keys.length||batchWorking)return;
+ if(busy||adding||capturePending||updating||remove&&(cloudPending||keys.includes(appendSession?.key)))return toast('Сначала заверши текущую операцию.',true);
+ if(remove&&!confirm('Удалить с устройства выбранные файлы ('+keys.length+')?\n'+keys.slice(0,5).map(exportName).join('\n')+(keys.length>5?'\n…':'')+'\nОтменить удаление нельзя.'))return;
+ batchWorking=true;selectionBar();
+ const progress=sheet(remove?'Удаление файлов':'Подготовка скачивания');
+ progress.querySelector('button').hidden=true;progress.oncancel=e=>e.preventDefault();
+ try{
+  if(remove){await removeSelection(keys);resetSelection();await renderFiles();renderMeta()}
+  else await downloadSelection(keys)
+ }finally{progress.close();batchWorking=false;selectionBar()}
 }
 function folderBar(){
  $('folders4').replaceChildren(...['',...folders].map(f=>{let b=act(f||'Документы',()=>{openFolder(f);renderFiles()});b.classList.toggle('active4',f===folder);return b}))
@@ -299,7 +366,7 @@ const help4=[
  ['Решение проблем','Разреши доступ к камере, проверь свободное место. При ошибке обработки попробуй облегчённый режим в диагностике. Для обновления закрой камеру и открой настройки.'],
  ['Конфиденциальность','Снимки и обработка локальны. Облачное подключение может отправлять оригиналы и экспорт. Не включай его для конфиденциальных материалов без разрешения. Системная отправка передаёт файл выбранному приложению.'],
  ['Ограничения','Не закрывай браузер во время записи. Предел пакета — 200 снимков, до 300 при доступных ресурсах. Разворот даёт две страницы. PDF других программ нельзя редактировать. OCR, сгиб, границы и ориентация могут определяться ошибочно.'],
- ['История версий','4.0.1 Beta — сохранение в выбранной папке и восстановление её после перезапуска. 4.0 Beta — библиотека, папки, съёмка разворотов, перестановка страниц. 3.7.6 — значок и обновление PWA. 3.6 — ручная коррекция границ.']
+ ['История версий','4.0.2 Beta — отметь файлы справа и нажми «Скачать» или «Удалить». Несколько файлов скачиваются одним ZIP. Удаление требует подтверждения. 4.0.1 Beta — сохранение в выбранной папке и восстановление её после перезапуска. 4.0 Beta — библиотека, папки, съёмка разворотов, перестановка страниц. 3.7.6 — значок и обновление PWA. 3.6 — ручная коррекция границ.']
 ];
 function mountStudio(){
  document.body.classList.remove('boot4');document.body.classList.add('studio');
@@ -328,11 +395,16 @@ function mountStudio(){
  storage.onchange=sync;cloud.addEventListener('click',sync);
  const top=el4('div',null,'dashboard');
  top.innerHTML='<input type="search" id="search4" placeholder="Поиск документов" aria-label="Поиск документов"><div id="actions4"></div><div id="folders4"></div><div class="line4"><select aria-label="Сортировка" id="sort4"><option value="saved">Изменены</option><option value="created">Созданы</option><option value="name">По имени</option></select><button class="action" id="select4">Выбрать</button><button class="action" id="move4" hidden></button></div><button id="resume4" class="action" hidden></button><input hidden id="pdf4" type="file" accept="application/pdf,.scanflow">';
- library.append(top,$('savedFiles'),$('cameraBtn'));
+ const batch=el4('div',null,'line4');batch.id='batchTools4';batch.hidden=true;
+ const count=el4('strong');count.id='batchCount4';count.setAttribute('aria-live','polite');
+ const download=act('Скачать',()=>runSelection(false)),del=act('Удалить',()=>runSelection(true));
+ download.id='download4';del.id='delete4';$('move4').hidden=false;$('move4').textContent='Переместить';
+ batch.append(count,act('Все',()=>{for(const box of qa('#savedFiles .pick4 input'))checked.add(box.value);selectionBar()}),act('Снять выбор',resetSelection),download,$('move4'),del);
+ library.append(top,batch,$('savedFiles'),$('cameraBtn'));
  const layout=act('Сетка',()=>{grid=!grid;$('savedFiles').classList.toggle('grid4',grid);layout.innerHTML=icon(grid?'list':'grid');layout.setAttribute('aria-label',grid?'Список':'Сетка')},'grid');
  $('sort4').parentElement.append(layout);
- $('sort4').onchange=$('search4').oninput=()=>renderFiles();
- $('select4').onclick=()=>{selecting=!selecting;checked.clear();selectionBar();renderFiles()};
+ $('sort4').onchange=()=>renderFiles();$('search4').oninput=()=>{resetSelection();renderFiles()};
+ $('select4').onclick=()=>{selecting=!selecting;checked.clear();selectionBar()};
  $('move4').onclick=()=>moveFiles([...checked]);
  $('resume4').onclick=()=>{switchTab('capture');renderAll()};
  function quick(label,k,fn){const b=act(label,fn,k);b.append(el4('span',label));$('actions4').append(b)}

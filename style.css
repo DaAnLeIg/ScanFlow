@@ -218,3 +218,18 @@
 .studio #search4{font-size:16px}
 .studio #cameraBtn{bottom:calc(20px + env(safe-area-inset-bottom))}
 .studio .sheet4 .action{min-height:44px}
+/* Persistent document selection */
+.studio .rail4{display:flex;flex-direction:column;align-items:center;flex:none}
+.studio .rail4 .action,.studio .pick4{display:grid;place-items:center;width:44px;min-height:40px;padding:0;margin:0;cursor:pointer}
+.studio .pick4{min-height:44px}
+.studio .pick4 input{margin:0;cursor:pointer}
+.studio .doc4{gap:8px;padding:8px}
+.studio .doc4.picked4{border-color:var(--teal);background:var(--mint)}
+.studio .selecting4 .rail4 .action{display:none}
+.studio .grid4 .rail4{flex-direction:row-reverse;justify-content:space-between}
+.studio #batchTools4{position:sticky;top:0;z-index:6;background:var(--paper);border:1px solid var(--line);padding:8px;border-radius:14px;margin-top:10px;gap:5px}
+.studio #batchTools4 strong{font-size:14px;margin-inline:5px}
+.studio #batchTools4 button{padding:8px;flex:auto;min-height:42px}
+.studio #download4{background:#087c60;color:white}
+.studio #delete4{background:#a32639;color:white}
+@media(max-height:440px){.studio #batchTools4{position:static}}

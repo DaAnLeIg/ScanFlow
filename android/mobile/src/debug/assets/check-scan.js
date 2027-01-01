@@ -7,6 +7,8 @@
   throw Error('queue timeout '+shots.map(s=>s.state).join(','))
  };
  await wait(()=>document.body.classList.contains('studio'));
+ const brand=document.querySelector('header .brand');
+ check(brand?.offsetWidth>0&&brand.textContent.replace(/\s/g,'').includes('ScanFlow4.0.9'),'header and version');
  check(!shots.length&&!appendSession,'already in use');
  // 4.0.8 generated this PDF before adb install -r, using the same origin and database.
  const previous=(await localExportKeys()).find(key=>exportName(key)==='ScanFlow.pdf');

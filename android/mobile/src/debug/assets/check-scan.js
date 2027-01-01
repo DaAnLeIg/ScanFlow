@@ -8,6 +8,19 @@
  };
  await wait(()=>document.body.classList.contains('studio'));
  check(!shots.length&&!appendSession,'already in use');
+ // 4.0.8 generated this PDF before adb install -r, using the same origin and database.
+ const previous=(await localExportKeys()).find(key=>exportName(key)==='ScanFlow.pdf');
+ check(previous,'4.0.8 document missing after upgrade');
+ const fingerprint=async blob=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await blob.arrayBuffer()))).join('.');
+ const older=await readSavedExport(previous),before=await fingerprint(older);
+ check(older.size>1000&&(await older.slice(0,5).text())==='%PDF-','unreadable 4.0.8 PDF');
+ const update=$('updateBtn'),status=$('playStatus');
+ update.click();
+ await wait(()=>status.dataset.state==='current');
+ check(!update.disabled&&!updating,'no update');
+ update.click();
+ await wait(()=>status.dataset.state==='cancelled');
+ check(!update.disabled&&!updating,'cancel Play update');
  check(!$('captureView').contains($('language'))&&$('textExportOptions').contains($('language')),'preview OCR controls');
  check(!orientationWorker&&!worker,'unrequested model before scanning');
  const page=newCanvas(960,1280),g=page.getContext('2d'),shade=g.createLinearGradient(0,0,960,0);
@@ -76,10 +89,23 @@
  check(restored.thumb===s.thumb&&!hasSource(restored)&&restored.rotation===0,'recover processed page');
  check((await sourceForScan(restored)).size===p.size,'missing page after restart');
  check($('cameraDialog').open,'camera closed during processing');
- frame.replaceWith(video);$('cameraDialog').close();cameraStop();
- const saved=await commitArchive('ScanFlow.pdf'),pdf=await readSavedExport(saved.key);
- check(pdf.size===draft.size&&!(await dbGet('images',s.id)),'changed PDF or saved photo');
- await openSavedPDF(null,'ScanFlow.pdf',saved.key);
+ // The host presses HOME and brings this same activity back. No JS save call.
+ const pid=projectId,time=Date.now();
+ window.scanCheck='READY for Android HOME';
+ await wait(()=>projectId!==pid&&!busy&&!document.hidden);
+ check(!$('cameraDialog').open&&!cameraStream&&!shots.length,'background did not close scan');
+ check(!JSON.parse(ScanExport.pendingBackground()),'pending bookmark left after PDF commit');
+ const keys=await localExportKeys(),saved=keys.find(k=>k!==previous);
+ check(keys.length===2&&saved&&keys.includes(previous),'expected old and new PDF');
+ const name=exportName(saved);
+ check([time,Date.now()].some(t=>timestampedName('scan.pdf',new Date(t))===name),'automatic name '+name);
+ const pdf=await readSavedExport(saved);
+ check(await fingerprint(pdf)===await fingerprint(draft)&&!(await dbGet('images',s.id)),'changed PDF or saved photo');
+ await scanBackground(pid,time);
+ check((await localExportKeys()).length===2,'duplicate on replay');
+ check(await fingerprint(await readSavedExport(previous))===before,'4.0.8 PDF modified');
+ frame.replaceWith(video);
+ await openSavedPDF(null,name,saved);
  check(viewerState?.count===1&&!$('viewerAdd').disabled,'open viewer');
  for(let i=0;i<3;i++)$('viewerZoomOut').click();
  check(viewerState.zoom===.25&&$('viewerZoomOut').disabled,'min zoom');
@@ -93,5 +119,5 @@
  check(viewerState.zoom===4&&!$('viewerZoomIn').disabled,'zoom back to 400%');
  $('viewerZoomReset').click();
  check(viewerState.zoom===1,'reset zoom');
- window.scanCheck='PASS OSD '+result.join('/')+' A4 '+p.w+'x'+p.h+' shutter-only RAM to PDF, live thumbnail, recovery, viewer 25–500%, white/black/blue '+[white,black,blue]
+ window.scanCheck='PASS OSD '+result.join('/')+' A4 '+p.w+'x'+p.h+' 4.0.8 upgrade, Play check/cancel, HOME autosave, replay, unchanged PDF, viewer 25–500%, white/black/blue '+[white,black,blue]
 })().catch(e=>{window.scanCheck='FAIL '+String(e.message||e).slice(0,240)});

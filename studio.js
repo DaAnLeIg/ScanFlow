@@ -283,14 +283,15 @@ async function reviewFold(s=shots.find(p=>p.spread?.uncertain)||getShot()){
  if(!s?.spread||cornerEdit||!hasSource(s))return;
  const pair=shots.filter(p=>p.spread?.group===s.spread.group),c=drawScaled(await loadImage(await sourceForScan(s)),1000);
  const d=sheet('Сгиб книги'),range=el4('input'),preview=newCanvas(c.width,c.height);
+ d.id='foldEditor4';
  range.type='range';range.min=10;range.max=90;range.step=.1;range.value=s.spread.split*100;range.setAttribute('aria-label','Положение сгиба');
  range.oninput=()=>{const g=preview.getContext('2d');g.drawImage(c,0,0);g.fillStyle='white';g.fillRect(c.width*range.value/100-2,0,4,c.height);g.fillStyle='#333';g.fillRect(c.width*range.value/100,0,1,c.height)};
- range.oninput();d.append(preview,range,act('Применить',async()=>{
-  if(busy||pair.some(p=>running.has(p.id)))return alert('Дождись обработки страниц');
-  if(s.spread.split!==range.value/100&&pair.some(p=>p.corners||p.manualBoundary)&&!confirm('Сбросить ручные границы этих страниц при изменении сгиба?'))return;
+ d.applySplit=async(automatic=false)=>{
+  if(busy||pair.some(p=>running.has(p.id)))return automatic?false:alert('Дождись обработки страниц');
+  if(s.spread.split!==range.value/100&&pair.some(p=>p.corners||p.manualBoundary)&&(automatic||!confirm('Сбросить ручные границы этих страниц при изменении сгиба?')))return;
   const next=range.value/100;
   const thumbs=s.pdfOnly?null:await Promise.all(pair.map(async p=>(await spreadCanvas({...p,spread:{...p.spread,split:next}},300)).toDataURL('image/jpeg',.75)));
-  if(pair.some(p=>running.has(p.id)))return alert('Дождись обработки страниц');
+  if(busy||pair.some(p=>running.has(p.id)||!shots.includes(p)))return automatic?false:alert('Дождись обработки страниц');
   for(const [i,p] of pair.entries()){
    const changed=p.spread.split!==next;p.spread.split=next;p.spread.uncertain=false;
    if(!changed)continue;
@@ -298,7 +299,8 @@ async function reviewFold(s=shots.find(p=>p.spread?.uncertain)||getShot()){
    if(thumbs)p.thumb=thumbs[i];invalidate(p)
   }
   await saveCheckpoint();renderAll();d.close()
- }))
+ };
+ range.oninput();d.append(preview,range,act('Применить',()=>d.applySplit()))
 }
 const formats4={pdf:'PDF',docx:'Microsoft Word',docs:'Google Docs',jpg:'JPG',png:'PNG'};
 function chooseFormat(fromCamera=false){
@@ -549,7 +551,7 @@ const help4=[
  ['Решение проблем','Разреши доступ к камере, проверь свободное место. При ошибке обработки попробуй облегчённый режим в диагностике. Для обновления закрой камеру и открой настройки.'],
  ['Конфиденциальность','Обработка локальна. Отдельные фотографии со встроенной камеры не сохраняются. В облако могут передаваться импортированные файлы и экспорт. Не включай его для конфиденциальных материалов без разрешения. Системная отправка передаёт файл выбранному приложению.'],
  ['Ограничения','Не закрывай браузер во время записи. Предел пакета — 200 снимков, до 300 при доступных ресурсах. Разворот даёт две страницы. Для стороннего PDF выбери «Файлы» и фильтр. Получится растровая копия без текстового слоя. PDF с паролем не поддерживаются. OCR, сгиб, границы и ориентация могут определяться ошибочно.'],
- ['История версий','4.0.8 Beta — более чёткий текст в новых PDF, предпросмотр без языковых настроек и масштаб до 500%. 4.0.7 Beta — запись страниц сразу в PDF, улучшение контраста и ориентации, единый импорт и масштаб 25–300%. 4.0.6 Beta — автоматическая обработка после каждого снимка при открытой камере. 4.0.5 Beta — коррекция фона, контраст текста, ориентация, заполнение A4 и обновление миниатюр. 4.0.4 Beta — кнопка «Поделиться приложением» рядом с облаком. 4.0.3 Beta — улучшение сохранённых документов и фото. 4.0.2 Beta — отметь файлы справа и нажми «Скачать» или «Удалить». Несколько файлов скачиваются одним ZIP. Удаление требует подтверждения. 4.0.1 Beta — сохранение в выбранной папке и восстановление её после перезапуска. 4.0 Beta — библиотека, папки, съёмка разворотов, перестановка страниц. 3.7.6 — значок и обновление PWA. 3.6 — ручная коррекция границ.']
+ ['История версий','4.0.9 Beta для Android — обновление через Google Play и автосохранение PDF при сворачивании. 4.0.8 Beta — более чёткий текст в новых PDF, предпросмотр без языковых настроек и масштаб до 500%. 4.0.7 Beta — запись страниц сразу в PDF, улучшение контраста и ориентации, единый импорт и масштаб 25–300%. 4.0.6 Beta — автоматическая обработка после каждого снимка при открытой камере. 4.0.5 Beta — коррекция фона, контраст текста, ориентация, заполнение A4 и обновление миниатюр. 4.0.4 Beta — кнопка «Поделиться приложением» рядом с облаком. 4.0.3 Beta — улучшение сохранённых документов и фото. 4.0.2 Beta — отметь файлы справа и нажми «Скачать» или «Удалить». Несколько файлов скачиваются одним ZIP. Удаление требует подтверждения. 4.0.1 Beta — сохранение в выбранной папке и восстановление её после перезапуска. 4.0 Beta — библиотека, папки, съёмка разворотов, перестановка страниц. 3.7.6 — значок и обновление PWA. 3.6 — ручная коррекция границ.']
 ];
 function mountStudio(){
  document.body.classList.remove('boot4');document.body.classList.add('studio');

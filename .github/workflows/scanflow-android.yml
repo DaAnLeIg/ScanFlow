@@ -1,7 +1,7 @@
 name: ScanFlow Android 4
 on:
   push:
-    branches: [android/play-4.0.8]
+    branches: [android/play-4.0.9]
   workflow_dispatch:
 permissions:
   contents: read
@@ -27,11 +27,11 @@ jobs:
       - run: gradle -p android :mobile:assembleDebug :mobile:bundleRelease --no-daemon --console=plain
       - run: |
           mkdir -p output
-          cp android/mobile/build/outputs/apk/debug/mobile-debug.apk output/ScanFlow-4.0.8-test.apk
-          cp android/mobile/build/outputs/bundle/release/mobile-release.aab output/ScanFlow-4.0.8-unsigned.aab
+          cp android/mobile/build/outputs/apk/debug/mobile-debug.apk output/ScanFlow-4.0.9-test.apk
+          cp android/mobile/build/outputs/bundle/release/mobile-release.aab output/ScanFlow-4.0.9-unsigned.aab
           unzip -tq output/*.aab
           unzip -tq output/*.apk
-          unzip -p output/*.aab base/assets/release.json | grep 4.0.8
+          unzip -p output/*.aab base/assets/release.json | grep 4.0.9
           unzip -tq output/*.aab base/assets/ocr/lang/osd.traineddata
           if unzip -Z1 output/*.aab | grep 'check-scan.js'; then exit 1; fi
           cd output && sha256sum *.aab *.apk > SHA256SUMS
@@ -40,6 +40,20 @@ jobs:
           name: ScanFlow-Android
           path: output/
           retention-days: 7
+      - name: Check out 4.0.8 as the upgrade source
+        uses: actions/checkout@v4
+        with:
+          ref: ae1b5f5f246f9970e370e3a3fa36a07d4ec41342
+          path: previous
+          persist-credentials: false
+      - name: Build the previous test APK with the same debug certificate
+        working-directory: previous
+        run: |
+          bash android/mobile/stage.sh
+          (cd .. && node android/mobile/test-background.cjs previous/android/mobile/src/main/assets)
+          gradle -p android :mobile:assembleDebug --no-daemon --console=plain
+          mkdir -p output
+          cp android/mobile/build/outputs/apk/debug/mobile-debug.apk output/ScanFlow-4.0.8-test.apk
       - name: Allow emulator hardware acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules

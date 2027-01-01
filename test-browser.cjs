@@ -59,6 +59,15 @@ await click('shareApp4');assert.equal(await p.getByLabel('Ссылка на Scan
 await p.getByRole('button',{name:'Скопировать ссылку'}).click();assert.equal(await ev('window.copied'),appLink);
 await ev('delete navigator.share;delete navigator.clipboard');
 console.log('PASS: share app link only, cancellation and clipboard');
+// Importing photos as a document must not make separate library entries.
+const inputImage=Buffer.from(await ev(`(()=>{const c=newCanvas(180,250),g=c.getContext('2d');g.fillStyle='#eee';g.fillRect(0,0,180,250);g.fillStyle='#333';g.fillText('ScanFlow',10,70);return c.toDataURL().split(',')[1]})()`),'base64');
+await p.setInputFiles('#pdf4',['A.png','B.png'].map(name=>({name,mimeType:'image/png',buffer:inputImage})));
+await p.getByRole('button',{name:'Создать документ',exact:true}).click();
+await wait("!busy&&shots.length===2&&shots.every(s=>s.state==='done'&&s.pdfPage)&&!running.size");
+assert.deepEqual(await ev('shots.map(s=>s.name)'),['A.png','B.png']);
+assert.equal(await ev('localExportKeys().then(a=>a.length)'),0);
+p.once('dialog',d=>d.accept());await ev('clearProject()');await ev('switchTab("files")');
+console.log('PASS: combined picker creates one draft from two images');
 const snap=async()=>{await wait('cameraVideo.videoWidth && !captureBtn.disabled');await click('captureBtn');await wait('shots.length===1&&!capturePending')};
 p.once('dialog',d=>d.accept('Folder A'));
 await p.getByRole('button',{name:'Новая папка'}).click();
@@ -258,6 +267,22 @@ await p.getByRole('button',{name:'Настройки',exact:true}).click();await
 await p.getByRole('button',{name:'Закрыть',exact:true}).click();
 await p.reload();await wait('document.body.classList.contains("studio")');assert(await ev('document.dir==="rtl"&&document.documentElement.dataset.theme==="dark"'));
 console.log('PASS: responsive editor, manual boundaries, OCR export structure, Google Docs cancellation, settings');
+// Replay a backup through the real archive reader in the disposable profile.
+const bytesBefore=await ev('(async()=>crc32(new Uint8Array(await (await readDraft(true)).arrayBuffer())))()');
+p.once('dialog',d=>d.accept());
+assert(await p.evaluate(async()=>{
+ const send=downloadBlob;let file;
+ try{downloadBlob=b=>file=b;await backup()}finally{downloadBlob=send}
+ if(!file)return false;
+ const map=await unzipStored(file);
+ if(map.size!==3||[...map.keys()].some(k=>k.startsWith('originals/')))return false;
+ const before=shots.map(s=>s.id);
+ await restore(file);
+ return shots.length===2&&shots.every(s=>s.pdfOnly&&!hasSource(s)&&!before.includes(s.id))&&
+  (await Promise.all(shots.map(async s=>!await dbGet('images',s.id)))).every(Boolean)
+}));
+assert.equal(await ev('(async()=>crc32(new Uint8Array(await (await readDraft(true)).arrayBuffer())))()'),bytesBefore);
+console.log('PASS: restored book backup contains only finished pages; PDF bytes unchanged');
 assert.deepEqual(errors,[]);console.log('PASS: browser lifecycle, recovery, viewer history and spread editing');
 } catch(e){console.error(e,await ev('[document.body.innerText.slice(-360),shots.length,busy,!!appendSession]'));process.exitCode=1}finally{await b.close()}
 })();

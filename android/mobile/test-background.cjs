@@ -110,7 +110,7 @@ async function legacyUpdate(legacy){
   // Simulate an update with no reset of the persisted stores.
   ({run,c}=boot());
   await run('androidReady()');
-  assert.equal(run('APP_VERSION'),'4.0.9');
+  assert.equal(run('APP_VERSION'),'4.0.10');
   assert.equal(run('projectId'),before);
   assert.equal(await (await c.readDraft(true)).text(),draft);
   assert.equal(await (await c.readSavedExport(key)).text(),bytes);

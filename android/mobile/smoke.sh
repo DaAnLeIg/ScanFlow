@@ -38,7 +38,7 @@ wait_for_scan(){
 install_and_open previous/output/ScanFlow-4.0.8-test.apk 4.0.8
 wait_for_scan original
 adb shell am force-stop org.scanflow.app
-install_and_open output/ScanFlow-4.0.9-test.apk 4.0.9
+install_and_open output/ScanFlow-4.0.10-test.apk 4.0.10
 adb exec-out screencap -p > home.png
 wait_for_scan upgrade
 adb logcat -d -s ScanUpdate:I | grep 'PASS current'

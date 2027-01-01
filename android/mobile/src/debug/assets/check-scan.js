@@ -30,16 +30,20 @@
  const frame=newCanvas(1160,1480),ctx=frame.getContext('2d');
  ctx.fillStyle='#2a2a2a';ctx.fillRect(0,0,1160,1480);
  ctx.drawImage(drawScaled(page,1400,180),100,100);
- // Supply known pixels in place of the camera video, use the real shutter,
- // immediate review, queue, storage, automatic boundaries and PDF code.
+ // Substitute only the camera input. Leave the camera open and never
+ // touch review, Done or any enhancement controls before checking the draft.
  const video=$('cameraVideo');
  frame.id='cameraVideo';frame.videoWidth=frame.width;frame.videoHeight=frame.height;
  video.replaceWith(frame);
- try{takePhoto()}finally{frame.replaceWith(video)}
+ cameraStream={getTracks:()=>[]};
+ $('cameraDialog').showModal();renderMeta();
+ $('captureBtn').click();
  check(capturePending===1,'capture did not start');
- await $('cameraReview').onclick();
  await wait(()=>shots.length&&shots[0].state==='done'&&!running.size);
  const s=shots[0],p=s.pdfPage;
+ check($('cameraDialog').open&&cameraStream&&!$('captureBtn').disabled,'camera not ready');
+ check(s.filter==='smart'&&$('thumb4').getAttribute('src')===s.thumb,'camera auto preview');
+ check(await dbGet('images',processedKey(s,regions(s)[0])),'processed file not saved');
  check(s.geometry.edges&&s.geometry.fillA4,'sheet '+JSON.stringify(s.geometry.quad));
  check(s.orientationStatus==='confirmed'&&s.autoRotation===180,'upside down page '+s.autoRotation);
  check(p.h>p.w&&Math.abs(p.w/p.h-210/297)<.001,'A4 ratio');
@@ -58,5 +62,7 @@
  const draft=await readDraft(true);
  check((await draft.slice(0,512).text()).includes('/MediaBox [0 0 595.28 841.89]'),'PDF A4');
  check(await dbGet('images',s.id),'missing original');
- window.scanCheck='PASS OSD '+result.join('/')+' A4 '+p.w+'x'+p.h+' raw+thumbnail+PDF white/black/blue '+[white,black,blue]
+ check($('cameraDialog').open,'camera closed during processing');
+ frame.replaceWith(video);$('cameraDialog').close();cameraStop();
+ window.scanCheck='PASS OSD '+result.join('/')+' A4 '+p.w+'x'+p.h+' shutter-only raw+thumbnail+PDF white/black/blue '+[white,black,blue]
 })().catch(e=>{window.scanCheck='FAIL '+String(e.message||e).slice(0,240)});

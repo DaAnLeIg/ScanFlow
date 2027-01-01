@@ -200,4 +200,66 @@ console.log('PASS: PDF atomic success/rollback, confidence preservation, single 
   assert.equal(run("shots[0]?.thumb"),'processed');
  }
  console.log('PASS: capture followed immediately by review or Done resumes automatic processing')
+
+ // No Done, review, pump(), or processAll(). Hold the first render open so
+ // the next shutter must save a second original without waiting for it.
+ run(`
+  let originals=[],started=[],finished=[],releaseFirst,firstRender;
+  saveCheckpoint=async id=>{if(id)originals.push(id)};
+  pageCanvas=async s=>{
+   started.push(s.id);
+   if(!originals.includes(s.id))throw Error('render before original was saved');
+   if(started.length===1)await firstRender;
+   return {width:212,height:300}
+  };
+  storePage=async s=>{finished.push(s.id);s.thumb='processed'};
+ `);
+ async function until(condition,message){
+  for(let i=0;i<200&&!run(condition);i++)await new Promise(resolve=>setTimeout(resolve,5));
+  assert.ok(run(condition),message)
+ }
+ for(const [worker,wasPaused] of [[false,false],[true,true]]){
+  box.Worker=worker?class Worker{}:undefined;
+  box.wasPaused=wasPaused;
+  run(`
+   shots=[];originals=[];started=[];finished=[];paused=wasPaused;
+   firstRender=new Promise(resolve=>releaseFirst=resolve);
+   cameraStream={getTracks:()=>[]};$('cameraDialog').open=true;takePhoto()
+  `);
+  await run('captureTail');
+  await until('started.length===1 && shots[0].state==="processing"',
+   'Shutter must start processing with the camera open (Worker='+worker+', paused='+wasPaused+')');
+  run('takePhoto()');
+  assert.equal(run('capturePending'),1,'shutter blocked while processing');
+  await run('captureTail');
+  assert.equal(run('originals.length'),2,'second original must be saved immediately');
+  assert.equal(run('finished.length'),0,'camera processing must stay serial');
+  run('releaseFirst()');
+  await until('running.size===0 && shots.length===2 && shots.every(s=>s.state==="done" && s.thumb==="processed")',
+   'Both captured pages should finish automatically');
+  assert.deepStrictEqual(Array.from(run('started')),Array.from(run('originals')));
+  assert.deepStrictEqual(Array.from(run('finished')),Array.from(run('originals')));
+  assert.ok(run("$('cameraDialog').open && cameraStream && !cameraFinishing && !captureFailures"));
+ }
+ console.log('PASS: automatic processing with the camera open, no Worker or previously paused queue, concurrent capture, ordered results')
+ // A burst must not wait for the last JPEG. Delay its write and verify
+ // that only the first page runs, even after that page finishes.
+ run(`
+  shots=[];originals=[];started=[];finished=[];
+  let allowWrite,writingSecond=false;
+  const writeBarrier=new Promise(resolve=>allowWrite=resolve);
+  saveCheckpoint=async id=>{
+   if(originals.length===1){writingSecond=true;await writeBarrier}
+   originals.push(id)
+  };
+  takePhoto();takePhoto()
+ `);
+ await until('writingSecond && finished.length===1 && !running.size','first page should finish during burst');
+ assert.equal(run('started.length'),1);
+ assert.equal(run('capturePending'),1);
+ run('allowWrite()');
+ await run('captureTail');
+ await until('finished.length===2 && !running.size','second page should start after commit');
+ assert.deepStrictEqual(Array.from(run('started')),Array.from(run('originals')));
+ console.log('PASS: burst processes committed frames while next original is still writing')
 })().catch(e=>{console.error(e);process.exitCode=1});

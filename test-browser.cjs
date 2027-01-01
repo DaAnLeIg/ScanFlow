@@ -56,7 +56,19 @@ const snap=async()=>{await wait('cameraVideo.videoWidth && !captureBtn.disabled'
 p.once('dialog',d=>d.accept('Folder A'));
 await p.getByRole('button',{name:'Новая папка'}).click();
 await wait('folder==="Folder A"');
-await click('cameraBtn');await snap();await click('cameraDone');await p.getByRole('button',{name:'PDF',exact:true}).click();await click('documentNameSave');await wait('!busy&&!shots.length');
+const waitForAutoScan=async n=>{
+ await wait("cameraDialog.open && shots.length==="+n+" && shots.every(s=>s.state==='done'&&s.pdfPage&&!s.pdfDirty) && !running.size");
+ assert(await p.evaluate(async()=>{
+  const s=shots.at(-1);
+  return cameraDialog.open && !captureBtn.disabled && thumb4.getAttribute('src')===s.thumb &&
+   (await readDraft(true)).size>0 && (await Promise.all(shots.map(async shot=>
+    shot.filter==='smart' && !!await dbGet('images',shot.id) &&
+    !!await dbGet('images',processedKey(shot,regions(shot)[0]))))).every(Boolean)
+ }));
+ console.log('PASS: shutter only, camera still open, draft, thumbnails and originals for',n,'pages')
+};
+await click('cameraBtn');await snap();await waitForAutoScan(1);
+await click('cameraDone');await p.getByRole('button',{name:'PDF',exact:true}).click();await click('documentNameSave');await wait('!busy&&!shots.length');
 const key=await ev('(async()=> (await localExportKeys())[0])()');assert.ok(key);console.log(key);
 assert.equal(await p.evaluate(async k=>(await dbGet('meta','file:'+k)).folder,key),'Folder A');
 await p.fill('#search4','missing-name');await p.getByRole('button',{name:'Сбросить поиск'}).click();
@@ -80,6 +92,7 @@ assert(await ev('!viewerState.undo && viewerState.rotation(1)===90'));
 await ev('firstPageDialog.close()');await wait('!viewerState');
 await click('cameraBtn');await click('book4');await wait('cameraVideo.videoWidth && !captureBtn.disabled');await click('captureBtn');
 await wait('shots.length===2&&!capturePending');assert.equal(await ev('exposureCount()'),1);
+await waitForAutoScan(2);
 await click('cameraReview');await wait('!running.size && !cameraDialog.open');
 await click('fold4');await p.locator('.sheet4[open] button').last().click();
 await wait('!running.size && !shots.some(p=>p.spread.uncertain)');

@@ -1,6 +1,6 @@
 #!/bin/bash
 set -euo pipefail
-adb install -r output/ScanFlow-4.0.5-test.apk
+adb install -r output/ScanFlow-4.0.6-test.apk
 adb shell am start -W -n org.scanflow.app/.ScanActivity --ez verifyScan true
 for try in {1..15};do
   sleep 2
@@ -16,7 +16,7 @@ import xml.etree.ElementTree as E
 for n in E.parse('/tmp/sf.xml').iter('node'):
  print(n.get('text'),n.get('content-desc'),n.get('resource-id'))
 PY
-grep -F 'true,' /tmp/scan.log | grep -F '4.0.5' | grep -F 'object' | grep -v false
+grep -F 'true,' /tmp/scan.log | grep -F '4.0.6' | grep -F 'object' | grep -v false
 grep -q 'ScanFlow' /tmp/sf.xml
 echo "PASS: Android library, version, export bridge, layout and camera action"
 

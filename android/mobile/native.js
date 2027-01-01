@@ -17,3 +17,4 @@ const storagePanel=document.getElementById('storageDialog');
 storagePanel.querySelectorAll('[name=provider]').forEach(b=>{if(b.value!=='local')b.closest('label').hidden=true});
 storagePanel.querySelector('.storage-options small').textContent='Память приложения';
 storagePanel.querySelector('.help-content p').textContent='Для передачи в облако открой меню документа → «Поделиться». Выбери установленное приложение облачного хранилища.';
+storagePanel.querySelector('.storage-fine').textContent='Файлы Chrome хранятся отдельно. Перед удалением приложения скачай нужные документы и резервную копию черновика.';

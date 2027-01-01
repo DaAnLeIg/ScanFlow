@@ -35,8 +35,10 @@ public final class ScanActivity extends ComponentActivity {
             dir.delete();
         }
         view=new WebView(this);
-        setContentView(view);
-        ViewCompat.setOnApplyWindowInsetsListener(view,(v,i)->{
+        var frame=new android.widget.FrameLayout(this);
+        frame.addView(view);
+        setContentView(frame);
+        ViewCompat.setOnApplyWindowInsetsListener(frame,(v,i)->{
             var b=i.getInsets(WindowInsetsCompat.Type.systemBars()|WindowInsetsCompat.Type.displayCutout()|WindowInsetsCompat.Type.ime());
             v.setPadding(b.left,b.top,b.right,b.bottom);return i;
         });

@@ -169,6 +169,22 @@ console.log('PASS: PDF atomic success/rollback, confidence preservation, single 
  console.log('PASS: orientation confidence, clockwise quarter turns')
 }
 
+// A browser can report a failed worker script without an error message.
+// OSD is optional: do not discard the corrected page in this case.
+(async()=>{
+ const box=vm.createContext({console:{warn(){}},URL,Worker:class{},location:new URL('https://localhost/'),
+  setTimeout:()=>0,clearTimeout(){}});
+ vm.runInContext(code,box);
+ await vm.runInContext(`(async()=>{
+  drawScaled=()=>({width:100,height:120});
+  loadTesseract=async()=>({createWorker:()=>Promise.reject(undefined)});
+  const c={},s={};
+  if(await autoOrientCanvas(c,s)!==c||s.autoRotation!==0||s.orientationStatus!=='unconfirmed')
+   throw Error('missing OSD blocked automatic scan')
+ })()`,box);
+ console.log('PASS: automatic scan survives a missing orientation worker with no error message')
+})().catch(e=>{console.error(e);process.exitCode=1});
+
 // A shutter immediately followed by review or Done used to leave the last
 // captured page raw forever: both captureTail and cameraStop saw cameraFinishing.
 (async()=>{

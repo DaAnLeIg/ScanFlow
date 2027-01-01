@@ -116,7 +116,7 @@ async function geometryPixels(c,opts){
     worker.onmessageerror=()=>finish(Error('Ошибка передачи изображения'));
     let data=read();try{worker.postMessage({id:1,data,w,h,opts},[data.buffer])}catch(e){finish(e)}
   })
- }catch(e){console.warn('Geometry worker:',e.message)}
+ }catch(e){console.warn('Geometry worker:',e?.message||e||'Worker unavailable')}
  // Missing or failed worker: allow shutter events, then use the same algorithm
  // with a bounded buffer. Only this fallback uses the foreground thread.
  if(cameraStream){
@@ -191,7 +191,7 @@ async function autoOrientCanvas(canvas,s){
    return await detectOrientation(await getOrientationWorker(),sample)
   }catch(e){
    orientationRetryAfter=Date.now()+15000;
-   await closeOrientationWorker();console.warn('OSD fallback:',e.message||e);return null
+   await closeOrientationWorker();console.warn('OSD fallback:',e?.message||e||'Worker unavailable');return null
   }finally{sample.width=sample.height=1;orientationIdle=setTimeout(()=>{orientationTail=orientationTail.then(closeOrientationWorker).catch(()=>{})},30000)}
  });
  orientationTail=job.catch(()=>{});
@@ -1105,7 +1105,7 @@ async function autoSaveAvailable(){
 }
 function concurrency(){if(lightMode)return 1;let ram=navigator.deviceMemory||0,cores=navigator.hardwareConcurrency||1;return ram>=8&&cores>=6?2:1}
 async function persistQueue(){await dbPut('meta','project',meta());$('saveStatus').textContent='Сохранено на устройстве'}
-async function runShot(s){try{s.edgeUncertain=false;for(let r of regions(s)){let c=await pageCanvas(s,r,true,lightMode?1600:2600);try{await storePage(s,c,await canvasBlob(c,'image/jpeg',.92))}finally{c.width=c.height=1}}s.imageVersion=361;s.state=s.ocrState==='error'?'error':'done';s.error=s.ocrState==='error'?s.error:'';await persistQueue();if(cloudProvider==='gdrive'&&driveMode==='api')enqueueCloud(s);else if(cloudFolder){for(let [i,r] of regions(s).entries()){let b=await dbGet('images',processedKey(s,r));if(b)writeCloudFile(shotName(s,i),b,'processed').catch(()=>{})}}}catch(e){s.error=String(e.message||e);if(processingBlocked||e.name==='QuotaExceededError'){s.state='queued';paused=true;requestAutoSave('processing');resourceNotice('Обработка изображений приостановлена. Оригиналы сохранены. Освободи место или выбери облегчённый режим.')}else{s.state='error';resourceNotice('Обработка изображения не выполнена: '+s.name+'. Оригинал сохранён.')}await persistQueue().catch(()=>{})}finally{running.delete(s.id);renderMeta();if(!cameraStream){renderGrid();if(selected===s.id&&!cornerEdit)renderPreview()}if(tab==='review')updateResultList();pump()}}
+async function runShot(s){try{s.edgeUncertain=false;for(let r of regions(s)){let c=await pageCanvas(s,r,true,lightMode?1600:2600);try{await storePage(s,c,await canvasBlob(c,'image/jpeg',.92))}finally{c.width=c.height=1}}s.imageVersion=361;s.state=s.ocrState==='error'?'error':'done';s.error=s.ocrState==='error'?s.error:'';await persistQueue();if(cloudProvider==='gdrive'&&driveMode==='api')enqueueCloud(s);else if(cloudFolder){for(let [i,r] of regions(s).entries()){let b=await dbGet('images',processedKey(s,r));if(b)writeCloudFile(shotName(s,i),b,'processed').catch(()=>{})}}}catch(e){s.error=String(e?.message||e||'Не удалось обработать страницу');if(processingBlocked||e?.name==='QuotaExceededError'){s.state='queued';paused=true;requestAutoSave('processing');resourceNotice('Обработка изображений приостановлена. Оригиналы сохранены. Освободи место или выбери облегчённый режим.')}else{s.state='error';resourceNotice('Обработка изображения не выполнена: '+s.name+'. Оригинал сохранён.')}await persistQueue().catch(()=>{})}finally{running.delete(s.id);renderMeta();if(!cameraStream){renderGrid();if(selected===s.id&&!cornerEdit)renderPreview()}if(tab==='review')updateResultList();pump()}}
 function canProcessPage(){
  return db&&!busy&&!paused&&!cameraFinishing&&!updating&&
   running.size<((cameraStream||$('cameraDialog')?.open)?1:concurrency())

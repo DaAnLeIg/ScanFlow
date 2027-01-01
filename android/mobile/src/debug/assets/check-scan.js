@@ -9,6 +9,9 @@
  await wait(()=>document.body.classList.contains('studio'));
  const brand=document.querySelector('header .brand');
  check(brand?.offsetWidth>0&&brand.textContent.replace(/\s/g,'').includes('ScanFlow4.0.10'),'header and version');
+ const policy=document.querySelectorAll('#helpDialog .help-content details a[href="https://daanleig.github.io/ScanFlow/privacy-android.html#ru"]');
+ check(policy.length===1&&policy[0].closest('details').querySelector('summary').textContent==='Конфиденциальность'&&
+  policy[0].textContent==='Полная политика конфиденциальности'&&typeof ScanExport.openPrivacyPolicy==='function','privacy policy link and Android handler');
  check(!shots.length&&!appendSession,'already in use');
  // 4.0.8 generated this PDF before adb install -r, using the same origin and database.
  const previous=(await localExportKeys()).find(key=>exportName(key)==='ScanFlow.pdf');

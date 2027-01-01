@@ -577,7 +577,16 @@ function mountStudio(){
  header.append(share,cloud,act('Настройки',()=>settings.showModal(),'settings'),help);
  $('diag4').append($('queueInfo'),$('batchInfo'),$('sizeInfo'));
  const content=$('helpDialog').querySelector('.help-content');
- for(const [name,txt] of help4){const part=el4('details');part.append(el4('summary',name),el4('p',txt));content.append(part)}
+ for(const [name,txt] of help4){
+  const part=el4('details');part.append(el4('summary',name),el4('p',txt));
+  if(name==='Конфиденциальность'&&typeof ScanExport!=='undefined'){
+   const policy=el4('a','Полная политика конфиденциальности');
+   policy.href='https://daanleig.github.io/ScanFlow/privacy-android.html#ru';
+   policy.onclick=e=>{e.preventDefault();ScanExport.openPrivacyPolicy()};
+   const row=el4('p');row.append(policy);part.append(row)
+  }
+  content.append(part)
+ }
  const storage=$('storageDialog'),sync=()=>storage.querySelector('.drive-config').hidden=!storage.querySelector('[value=gdrive]').checked;
  storage.onchange=sync;cloud.addEventListener('click',sync);
  const top=el4('div',null,'dashboard');

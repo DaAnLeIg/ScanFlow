@@ -345,6 +345,12 @@ public final class ScanActivity extends ComponentActivity {
                 stoppedAt=0;
             }
         }
+        @JavascriptInterface public void openPrivacyPolicy(){
+            runOnUiThread(()->{
+                try{launchOutside(new Intent(Intent.ACTION_VIEW,Uri.parse("https://daanleig.github.io/ScanFlow/privacy-android.html#ru")));}
+                catch(ActivityNotFoundException | SecurityException e){message("Не удалось открыть браузер.");}
+            });
+        }
         @JavascriptInterface public void shareApp(){
             runOnUiThread(()->{
                 try{launchOutside(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,"https://daanleig.github.io/ScanFlow/"),"ScanFlow"));}

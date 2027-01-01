@@ -1,7 +1,7 @@
 name: ScanFlow Android 4
 on:
   push:
-    branches: [android/play-4.0.10]
+    branches: [android/play-4.0.10-411]
   workflow_dispatch:
 permissions:
   contents: read

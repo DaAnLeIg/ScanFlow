@@ -168,3 +168,36 @@ console.log('PASS: PDF atomic success/rollback, confidence preservation, single 
  }
  console.log('PASS: orientation confidence, clockwise quarter turns')
 }
+
+// A shutter immediately followed by review or Done used to leave the last
+// captured page raw forever: both captureTail and cameraStop saw cameraFinishing.
+(async()=>{
+ const dom=new Map();
+ const get=id=>{
+  if(!dom.has(id))dom.set(id,{classList:{remove(){}},open:false,close(){this.open=false},scrollIntoView(){}});
+  return dom.get(id)
+ };
+ const box=vm.createContext({console,setTimeout,clearTimeout,queueMicrotask,Blob,File,URL,document:{getElementById:get},navigator:{deviceMemory:4,hardwareConcurrency:4}});
+ const run=s=>vm.runInContext(s,box);run(code);
+ run(`
+ db={};checkSpace=checkProcessing=async()=>true;
+ renderMeta=renderGrid=renderAll=renderPreview=switchTab=chooseFormat=stopContourPreview=()=>{};
+ dbGet=async()=>null;saveCheckpoint=persistQueue=async()=>{};
+ globalThis.captureOptions=()=>({filter:'smart',quality:.94});
+ newCanvas=()=>({getContext:()=>({drawImage(){}})});
+ loadImage=async()=>({});drawScaled=()=>({toDataURL:()=>'raw'});
+ globalThis.canvasBlob=async()=>new Blob(['page'],{type:'image/jpeg'});
+ pageCanvas=async()=>({width:212,height:300});
+ storePage=async s=>{s.thumb='processed'};
+ `+code.split('\n').find(line=>line.trim().startsWith("$('cameraReview').onclick=")));
+ Object.assign(get('cameraVideo'),{videoWidth:640,videoHeight:480});
+ for(const cmd of ["$('cameraReview').onclick()","finishCameraPDF()"]){
+  run("shots=[];cameraStream={getTracks:()=>[]};$('cameraDialog').open=true;takePhoto()");
+  assert.equal(run('capturePending'),1);
+  await run(cmd);
+  for(let i=0;i<100&&run("shots[0]?.state!=='done'");i++)await new Promise(r=>setTimeout(r,5));
+  assert.equal(run("shots[0]?.state"),'done',cmd);
+  assert.equal(run("shots[0]?.thumb"),'processed');
+ }
+ console.log('PASS: capture followed immediately by review or Done resumes automatic processing')
+})().catch(e=>{console.error(e);process.exitCode=1});

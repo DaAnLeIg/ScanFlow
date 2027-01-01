@@ -51,6 +51,10 @@ public final class ScanActivity extends ComponentActivity {
         prefs.setMediaPlaybackRequiresUserGesture(false);
         var assets=new WebViewAssetLoader.Builder().addPathHandler("/assets/",new WebViewAssetLoader.AssetsPathHandler(this)).build();
         view.setWebViewClient(new WebViewClient(){
+            @Override public void onPageFinished(WebView v,String url){
+                if((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE)==0)return;
+                v.postDelayed(()->v.evaluateJavascript("JSON.stringify([document.body.classList.contains('studio'),document.querySelector('.version')?.innerText,document.getElementById('cameraBtn')?.offsetWidth>0,document.getElementById('search4')?.offsetWidth>0,typeof ScanExport,document.documentElement.scrollWidth<=innerWidth])",x->android.util.Log.i("ScanSmoke",x)),3500);
+            }
             @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r){return true;}
             @Override public WebResourceResponse shouldInterceptRequest(WebView v,WebResourceRequest r){
                 Uri u=r.getUrl();

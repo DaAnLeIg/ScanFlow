@@ -47,3 +47,9 @@ jobs:
           arch: x86_64
           target: google_apis
           script: bash android/mobile/smoke.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ScanFlow-emulator
+          path: home.png
+          retention-days: 7

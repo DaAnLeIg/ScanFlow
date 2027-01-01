@@ -293,3 +293,24 @@ console.log('PASS: PDF atomic success/rollback, confidence preservation, single 
  assert.ok(run('cameraBacklogFull()&&hasSource(shots[0])&&meta().shots.length===299'));
  console.log('PASS: RAM-only burst, bounded cache, 300 pages, recovery without repeating rotation or cropping')
 })().catch(e=>{console.error(e);process.exitCode=1});
+
+// Quality adapts to the actual input. High resolution jobs cannot overlap.
+{
+ const box=vm.createContext({console,Blob,URL,navigator:{deviceMemory:8,hardwareConcurrency:8},document:{}});
+ const run=s=>vm.runInContext(s,box);run(code);
+ run("shots=[{id:'hi',sourceLongSide:4000,state:'queued'}]");
+ assert.equal(run('pagePixelLimit(shots[0])'),3508);
+ assert.equal(run('concurrency()'),1);
+ assert.equal(run('pdfQuality(shots[0])'),.96);
+ assert.equal(run('pagePixelLimit({sourceLongSide:3104})'),3104);
+ assert.equal(run('pagePixelLimit({sourceLongSide:1200})'),2600);
+ run('shots[0].economy=true');
+ assert.equal(run('pagePixelLimit(shots[0])'),2600);
+ assert.equal(run('pdfQuality(shots[0])'),.92);
+ run('navigator.deviceMemory=2;shots[0].economy=false');
+ assert.equal(run('pagePixelLimit(shots[0])'),2600);
+ run('lightMode=true');
+ assert.equal(run('pagePixelLimit(shots[0])'),1600);
+ assert.equal(run('pdfQuality(shots[0])'),.92);
+ console.log('PASS: PDF source resolution, encoding quality, bounded high-resolution queue and low memory')
+}

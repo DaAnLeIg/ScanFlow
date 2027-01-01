@@ -96,3 +96,54 @@ assert.ok(rules.contrast>90&&rules.white>.99);
 assert.ok(broad.contrast>42);
 assert.ok(gutter.white>.995&&gutter.spots<.0001);
 assert.ok(grain.white>.999&&grain.spots<.00005);
+
+// Blur pairs of 2 px stems separated by a 2 px gap with a binomial kernel.
+// Compare the rendered core and counter rather than global page contrast.
+// In 4.0.7 the dark case turned both stems and their gap solid black.
+function stemProbe(ink){
+  const w=440,h=592,pixels=new Uint8ClampedArray(w*h*4);
+  const kernel=[1,4,6,4,1],paper=201;
+  const stem=x=>x===4||x===5||x===8||x===9;
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+    const u=x%44,v=y%32;
+    let coverage=0;
+    if(v>=4&&v<=15)for(let j=0;j<5;j++){
+      const q=u+j-2;
+      if(stem(q)||q>=4&&q<=9&&v<=5)coverage+=kernel[j]
+    }
+    const z=paper-(paper-ink)*coverage/16;
+    pixels.set([z,z,z,255],(y*w+x)*4)
+  }
+  G.improve(pixels,w,h,'smart');
+  let dark=0,gap=0,count=0,background=255;
+  for(let y=9;y<h-10;y+=32)for(let x=0;x<w-24;x+=44){
+    const k=(y*w+x)*4;
+    dark+=pixels[k+5*4];gap+=pixels[k+6*4];count++;
+    // Start on the very first unblurred paper sample next to each pair.
+    for(let u=12;u<24;u++)background=Math.min(background,pixels[k+u*4])
+  }
+  return {edge:(gap-dark)/count,core:dark/count,background}
+}
+for(const [ink,minEdge,maxCore] of [[36,100,10],[88,95,10],[136,95,70],[163,45,165]]){
+  const v=stemProbe(ink);
+  console.log('Fine type, ink '+ink,v);
+  assert.ok(v.edge>=minEdge&&v.core<=maxCore,'retain counters and stroke density');
+  assert.ok(v.background>=250,'no halo beyond the measured stroke')
+}
+// Textured monochrome and colour panels must not receive type sharpening.
+{
+  const w=448,h=592,a=new Uint8ClampedArray(w*h*4);
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+    const o=(y*w+x)*4;
+    if(y<150||y>=370||x<76||x>=320){a.set([198,198,198,255],o);continue}
+    const t=(13*x+7*y)%36;
+    if(x<216){const v=90+t;a.set([v,v,v,255],o)}
+    else a.set([41+t,83+t,169+t,255],o)
+  }
+  const raw=a.slice();
+  G.improve(a,w,h,'smart');
+  for(let y=160;y<360;y++){
+    const start=(y*w+86)*4,end=(y*w+310)*4;
+    assert.deepEqual(a.subarray(start,end),raw.subarray(start,end),'panel row '+y)
+  }
+}

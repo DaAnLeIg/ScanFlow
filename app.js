@@ -77,7 +77,7 @@ function renderMeta(){let pages=allResults();$('navShots').textContent=shots.len
 function renderGrid(){let grid=$('photoGrid');grid.replaceChildren();$('dropzone').classList.toggle('empty',shots.length===0);show($('emptyContent'),!shots.length);show(grid,!!shots.length);for(let i=0;i<shots.length;i++){let s=shots[i],b=document.createElement('button');b.className='photo-card'+(s.id===selected?' active':'');b.type='button';b.draggable=false;b.dataset.id=s.id;let im=new Image();im.alt='Снимок '+(i+1);im.loading='lazy';im.src=scanThumb(s);let row=document.createElement('div');row.className='photo-meta';let number=document.createElement('b');number.textContent=String(i+1).padStart(2,'0');let type=document.createElement('span');type.textContent=('1 стр.')+(' · '+(s.state==='processing'?'Обработка…':s.state==='error'?'Проверить':s.state==='done'?((s.corners||s.manualBoundary)?'✓ вручную':s.fullFrame?'✓ весь кадр':s.edgeUncertain?'⚠ без обрезки':'✓'):'Очередь'));row.append(number,type);let name=document.createElement('span');name.className='filename';name.textContent=s.name;b.append(im,row,name);b.onclick=()=>{selected=s.id;previewOriginal=false;cornerEdit=null;renderGrid();renderPreview();renderMeta();pump();$('previewArea').scrollIntoView({block:'nearest'})};b.ondragstart=e=>{e.dataTransfer.setData('text/scanflow',s.id);e.dataTransfer.effectAllowed='move'};b.ondragover=e=>e.preventDefault();b.ondrop=e=>{let id=e.dataTransfer.getData('text/scanflow');if(id){e.stopPropagation();e.preventDefault();return;let from=shots.findIndex(x=>x.id===id),to=shots.findIndex(x=>x.id===s.id);if(from>=0&&to>=0&&from!==to){shots.splice(to,0,...shots.splice(from,1));renderAll();scheduleSave()}}};grid.append(b)}}
 async function loadImage(blob){if(!blob)throw Error('Исходный снимок не найден');if('createImageBitmap' in window){try{return await createImageBitmap(blob)}catch{}}return await new Promise((res,rej)=>{let im=new Image(),url=URL.createObjectURL(blob);im.onload=()=>{URL.revokeObjectURL(url);res(im)};im.onerror=()=>{URL.revokeObjectURL(url);rej(Error('Формат изображения не поддерживается браузером'))};im.src=url})}
 function newCanvas(w,h){let c=document.createElement('canvas');c.width=Math.max(1,Math.round(w));c.height=Math.max(1,Math.round(h));return c}
-function drawScaled(im,max=2400,rotation=0){let w=im.width||im.naturalWidth,h=im.height||im.naturalHeight,scale=Math.min(1,max/Math.max(w,h)),rw=w*scale,rh=h*scale,rot=rotation%360,c=newCanvas(rot%180?rh:rw,rot%180?rw:rh),ctx=c.getContext('2d');ctx.fillStyle='white';ctx.fillRect(0,0,c.width,c.height);ctx.translate(c.width/2,c.height/2);ctx.rotate(rot*Math.PI/180);ctx.drawImage(im,-rw/2,-rh/2,rw,rh);im.close?.();return c}
+function drawScaled(im,max=2400,rotation=0){let w=im.width||im.naturalWidth,h=im.height||im.naturalHeight,scale=Math.min(1,max/Math.max(w,h)),rw=Math.max(1,Math.round(w*scale)),rh=Math.max(1,Math.round(h*scale)),rot=rotation%360,c=newCanvas(rot%180?rh:rw,rot%180?rw:rh),ctx=c.getContext('2d');ctx.fillStyle='white';ctx.fillRect(0,0,c.width,c.height);if(scale<1&&max>=1600)ctx.imageSmoothingQuality='high';ctx.translate(c.width/2,c.height/2);ctx.rotate(rot*Math.PI/180);ctx.drawImage(im,-rw/2,-rh/2,rw,rh);im.close?.();return c}
 function enhanceCanvas(c,kind){if(kind==='original')return c;if(kind==='smart'){let ctx=c.getContext('2d',{willReadFrequently:true}),im=ctx.getImageData(0,0,c.width,c.height),d=im.data;let hist=new Uint32Array(256),n=0;for(let i=0;i<d.length;i+=64){hist[Math.round(.299*d[i]+.587*d[i+1]+.114*d[i+2])]++;n++}let lo=0,hi=255,k=0;while(lo<254&&(k+=hist[lo])<n*.01)lo++;k=0;while(hi>lo+1&&(k+=hist[hi])<n*.01)hi--;let gain=Math.min(1.35,255/Math.max(1,hi-lo));for(let i=0;i<d.length;i+=4){let lum=.299*d[i]+.587*d[i+1]+.114*d[i+2],delta=Math.max(-22,Math.min(22,(lum-lo)*gain-lum));for(let j=0;j<3;j++)d[i+j]=Math.max(0,Math.min(255,d[i+j]+delta))}ctx.putImageData(im,0,0);let copy=newCanvas(c.width,c.height),cc=copy.getContext('2d');cc.filter='blur(0.7px)';cc.drawImage(c,0,0);let blur=cc.getImageData(0,0,c.width,c.height).data;for(let i=0;i<d.length;i+=4)for(let j=0;j<3;j++)d[i+j]=Math.max(0,Math.min(255,d[i+j]+.30*(d[i+j]-blur[i+j])));ctx.putImageData(im,0,0);copy.width=copy.height=1;return c}let ctx=c.getContext('2d',{willReadFrequently:true}),im=ctx.getImageData(0,0,c.width,c.height),d=im.data;for(let i=0;i<d.length;i+=4){let g=d[i]*.299+d[i+1]*.587+d[i+2]*.114;let v=kind==='gray'?g:kind==='bw'?(g>155?255:0):Math.max(0,Math.min(255,(g-128)*1.55+153));d[i]=d[i+1]=d[i+2]=v}ctx.putImageData(im,0,0);return c}
 
 // v3.1: conservative paper boundary detection, projective resampling and lighting.
@@ -145,6 +145,16 @@ function evenLighting(c){
   ctx.putImageData(im,0,0);return c
 }
 
+// Keep high-resolution input through perspective correction on capable
+// devices. Do not inflate a low resolution scan just because RAM is available.
+function pagePixelLimit(s){
+ if(lightMode||processingBlocked)return 1600;
+ if((navigator.deviceMemory||0)<6||s?.economy)return 2600;
+ return s?Math.max(2600,Math.min(3508,s.sourceLongSide||0)):3508
+}
+function pdfQuality(s){
+ return (lightMode||processingBlocked||s?.economy) ? .92 : .96
+}
 async function baseCanvas(s,max=2600){if(s.spread&&hasSource(s))return spreadCanvas(s,max);return drawScaled(await loadImage(await sourceForScan(s)),max,s.rotation||0)}
 function cropCanvas(c,r){let x=Math.round(r.x*c.width),y=Math.round(r.y*c.height),w=Math.max(1,Math.min(c.width-x,Math.round(r.w*c.width))),h=Math.max(1,Math.min(c.height-y,Math.round(r.h*c.height)));let out=newCanvas(w,h);out.getContext('2d').drawImage(c,x,y,w,h,0,0,w,h);return out}
 function regions(s){return [{x:0,y:0,w:1,h:1,part:'whole'}]}
@@ -177,7 +187,7 @@ function showScanPreview(s,source){
 async function geometryPixels(c,opts){
  const w=c.width,h=c.height,read=()=>c.getContext('2d',{willReadFrequently:true}).getImageData(0,0,w,h).data;
  if(typeof Worker==='function')try{
-  return await new Promise((resolve,reject)=>{let worker=new Worker('./geometry-worker.js?v=4.0.7'),timer,finish=(err,r)=>{clearTimeout(timer);worker.terminate();err?reject(err):resolve(r)};
+  return await new Promise((resolve,reject)=>{let worker=new Worker('./geometry-worker.js?v=4.0.8'),timer,finish=(err,r)=>{clearTimeout(timer);worker.terminate();err?reject(err):resolve(r)};
     timer=setTimeout(()=>finish(Error('Превышено время обработки')),90000);
     worker.onmessage=e=>finish(e.data.error?Error(e.data.error):null,e.data);
     worker.onerror=e=>{e.preventDefault?.();finish(Error(e.message||'Ошибка рабочего потока'))};
@@ -292,8 +302,8 @@ async function detectOrientation(w,sample,hints={}){
  const correction=orientationCorrection(data);
  if(correction!==null)return correction;
  // A weak score must agree on a separate rotated, rescaled probe.
- // Below 4 require a clear line direction and the same writing system.
- const relaxed=sparse&&data?.script&&data.script!=='Common';
+ // For sparse text use line direction and confidence only, never the script.
+ const relaxed=!!sparse;
  const floor=relaxed?1.65:4;
  const candidate=orientationCorrection(data,floor);
  if(candidate===null||relaxed&&candidate%180!==0)return null;
@@ -304,7 +314,7 @@ async function detectOrientation(w,sample,hints={}){
   const {data:check}=await orientationTimeout(w.detect(probe),12000);
   if(orientationCorrection(check,floor)!==(candidate+360-turn)%360)return null;
   if(relaxed&&Math.min(data.orientation_confidence,check.orientation_confidence)<4&&
-    (check.script!==data.script||Number(data.orientation_confidence)+Number(check.orientation_confidence)<4))return null;
+    Number(data.orientation_confidence)+Number(check.orientation_confidence)<4)return null;
   return candidate
  }finally{probe.width=probe.height=1}
 }
@@ -353,6 +363,8 @@ async function autoOrientCanvas(canvas,s){
 async function pageCanvas(s,r,enhance=false,max=2600){
  if(enhance&&s.imageVersion>=34){let saved=await dbGet('images',processedKey(s,r));if(saved)return drawScaled(await loadImage(saved),max)}
  let c=await baseCanvas(s,max);if(!enhance)return c;
+ // The original exposure of a spread can be much wider than a single leaf.
+ if(max>2600)max=Math.min(max,Math.max(2600,c.width,c.height));
  let result;
  try{
   result=await geometryPixels(c,{max,rotation:s.rotation,manualRotation:s.manualRotation,
@@ -368,7 +380,8 @@ async function pageCanvas(s,r,enhance=false,max=2600){
   result.data=null;
   showScanPreview(s,raw);
   raw=await autoOrientCanvas(raw,s);
-  const l=ScanGeometry.a4Layout(raw.width,raw.height,max,result.status.fillA4);
+  const longSide=max>2600?Math.min(max,Math.max(2600,raw.width,raw.height)):max;
+  const l=ScanGeometry.a4Layout(raw.width,raw.height,longSide,result.status.fillA4);
   const out=newCanvas(l.w,l.h),target=out.getContext('2d');
   target.fillStyle='#fff';target.fillRect(0,0,l.w,l.h);target.imageSmoothingQuality='high';
   target.drawImage(raw,l.x,l.y,l.drawW,l.drawH);
@@ -449,7 +462,11 @@ async function renderPreview(){
    cv.dataset.shot=s.id;cv.width=page.width;cv.height=page.height;
    cv.getContext('2d').drawImage(page,0,0);return
   }
-  const c=original?await baseCanvas(s,1500):await pageCanvas(s,regions(s)[0],true,1800);
+  // Preview is read-only. If a page is still rendering, show the live
+  // raster above or the source. Never start another orientation or OCR job.
+  const saved=original?null:await dbGet('images',processedKey(s,regions(s)[0]));
+  if(token!==previewRun)return;
+  const c=saved?drawScaled(await loadImage(saved),1800):await baseCanvas(s,1500);
   if(token!==previewRun){c.width=c.height=1;return}
   cv.dataset.shot=s.id;cv.width=c.width;cv.height=c.height;
   if(cornerEdit&&cornerEdit.id===s.id){
@@ -496,7 +513,7 @@ function switchTab(t){if(!['capture','review','export','files'].includes(t))retu
 function startBusy(title,canCancel=true){busy=true;for(let k of Object.keys(settings))$(k).disabled=true;cancelled=false;$('progressTitle').textContent=title;$('progressText').textContent='Подготовка…';$('progressFill').style.width='0%';show($('progressBar'));$('cancelBtn').disabled=!canCancel;qa('#cameraBtn,#importBtn,#folderBtn,#emptyImport,#demoBtn,#backupBtn,#restoreBtn,#storageBtn,#rotateBtn,#deleteBtn,#prevBtn,#nextBtn').forEach(b=>b.disabled=true);renderMeta()}
 function updateProgress(a,b,t=''){const p=b?Math.min(100,Math.round(a/b*100)):0;$('progressFill').style.width=p+'%';$('progressText').textContent=(b?Math.min(b,Math.ceil(a))+' / '+b+' · ':'')+t}
 function finishBusy(){busy=false;queueMicrotask(pump);for(let k of Object.keys(settings))$(k).disabled=false;cancelled=false;show($('progressBar'),false);qa('#cameraBtn,#importBtn,#folderBtn,#emptyImport,#demoBtn,#backupBtn,#restoreBtn,#storageBtn,#rotateBtn,#deleteBtn').forEach(b=>b.disabled=false);renderMeta();renderPreview()}
-async function addFiles(files,quiet=false,captureMode=mode){if(busy||adding||(!quiet&&capturePending))return toast('Дождись сохранения текущего снимка.');let list=Array.from(files).filter(f=>f.type.startsWith('image/')||/\.(jpeg|jpg|png|webp|bmp|gif|heic|heif|tif|tiff)$/i.test(f.name||''));if(!list.length)return toast('Выбери изображения.',true);adding=true;let count=0;try{for(let f of list){if(exposureCount()>=batchLimit){resourceNotice('Достигнут лимит '+batchLimit+'. Проверь возможность расширения или сохрани пакет.');break}if(!await checkSpace(Math.max(f.size*(captureMode?.book?4:2),4*MB)))break;let c,id=uid();try{c=drawScaled(await loadImage(f),300);let shot={id,libraryFolder:shots[0]?.libraryFolder??(typeof folder==='string'?folder:''),name:f.name||'Снимок.jpg',thumb:c.toDataURL('image/jpeg',.7),size:f.size,type:f.type||'image/jpeg',rotation:0,mode:'single',split:50,results:[],state:'saving'};if(typeof captureMode==='object'){shot.filter=captureMode.filter||'smart';shot.cameraPage=true;if(captureMode.fromCamera)shot.pdfOnly=true}
+async function addFiles(files,quiet=false,captureMode=mode){if(busy||adding||(!quiet&&capturePending))return toast('Дождись сохранения текущего снимка.');let list=Array.from(files).filter(f=>f.type.startsWith('image/')||/\.(jpeg|jpg|png|webp|bmp|gif|heic|heif|tif|tiff)$/i.test(f.name||''));if(!list.length)return toast('Выбери изображения.',true);adding=true;let count=0;try{for(let f of list){if(exposureCount()>=batchLimit){resourceNotice('Достигнут лимит '+batchLimit+'. Проверь возможность расширения или сохрани пакет.');break}if(!await checkSpace(Math.max(f.size*(captureMode?.book?4:2),4*MB)))break;let c,id=uid();try{const image=await loadImage(f),sourceLongSide=Math.max(image.width||0,image.height||0);c=drawScaled(image,300);let shot={id,sourceLongSide,libraryFolder:shots[0]?.libraryFolder??(typeof folder==='string'?folder:''),name:f.name||'Снимок.jpg',thumb:c.toDataURL('image/jpeg',.7),size:f.size,type:f.type||'image/jpeg',rotation:0,mode:'single',split:50,results:[],state:'saving'};if(typeof captureMode==='object'){shot.filter=captureMode.filter||'smart';shot.cameraPage=true;if(captureMode.fromCamera){shot.pdfOnly=true;shot.economy=captureMode.quality<.8}}
  // Camera exposures go straight into the render queue. Imported files keep
  // their existing recovery path until the user finishes the document.
  let saved;
@@ -564,19 +581,18 @@ async function homeCamera(){
 }
 let nativePending=false;
 function pickNative(){nativePending=true;$('cameraInput').click()}
-async function cameraStart(){if(cornerEdit)return toast('Заверши выбор углов или нажми «Отмена».');if(busy||cameraFinishing||updating||adding||capturePending||autoSaveReason||exposureCount()>=batchLimit||!await checkSpace(12*MB))return;if(!navigator.mediaDevices?.getUserMedia){pickNative();return} captureFailures=0;let epoch=++cameraEpoch;$('cameraDialog').showModal();renderMeta();$('cameraLoading').textContent='Подключение камеры…';show($('cameraLoading'));$('captureBtn').disabled=true;try{let st=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:3000},height:{ideal:2200}},audio:false});if(!$('cameraDialog').open||epoch!==cameraEpoch){st.getTracks().forEach(t=>t.stop());return}cameraStream=st;let video=$('cameraVideo');video.srcObject=st;await video.play();configureFlash();if(epoch!==cameraEpoch||!$('cameraDialog').open)return;show($('cameraLoading'),false);renderMeta();pump();startContourPreview();
- if(!lightMode&&(!navigator.deviceMemory||navigator.deviceMemory>=4))warmOrientationWorker()}catch(e){if(epoch!==cameraEpoch)return;$('cameraLoading').textContent='Камера недоступна. Разреши доступ или выбери «Камера устройства».'}}
+async function cameraStart(){if(cornerEdit)return toast('Заверши выбор углов или нажми «Отмена».');if(busy||cameraFinishing||updating||adding||capturePending||autoSaveReason||exposureCount()>=batchLimit||!await checkSpace(12*MB))return;if(!navigator.mediaDevices?.getUserMedia){pickNative();return} captureFailures=0;let epoch=++cameraEpoch;$('cameraDialog').showModal();renderMeta();$('cameraLoading').textContent='Подключение камеры…';show($('cameraLoading'));$('captureBtn').disabled=true;try{let st=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:pagePixelLimit()>2600?3508:3000},height:{ideal:pagePixelLimit()>2600?2631:2200}},audio:false});if(!$('cameraDialog').open||epoch!==cameraEpoch){st.getTracks().forEach(t=>t.stop());return}cameraStream=st;let video=$('cameraVideo');video.srcObject=st;await video.play();configureFlash();if(epoch!==cameraEpoch||!$('cameraDialog').open)return;show($('cameraLoading'),false);renderMeta();pump();startContourPreview()}catch(e){if(epoch!==cameraEpoch)return;$('cameraLoading').textContent='Камера недоступна. Разреши доступ или выбери «Камера устройства».'}}
 let contourWorker=null,contourTimer=null,contourGeneration=0;
 function stopContourPreview(){contourGeneration++;clearTimeout(contourTimer);contourWorker?.terminate();contourWorker=null;let cv=$('cameraOverlay');if(cv)cv.getContext('2d').clearRect(0,0,cv.width,cv.height)}
 function startContourPreview(){
  stopContourPreview();if(typeof Worker!=='function')return;let generation=contourGeneration,video=$('cameraVideo'),overlay=$('cameraOverlay'),label=$('cameraContourStatus');let sample=newCanvas(400,300);
- try{contourWorker=new Worker('./geometry-worker.js?v=4.0.7')}catch{return}let schedule=()=>{if(generation===contourGeneration&&cameraStream)contourTimer=setTimeout(tick,700)};
+ try{contourWorker=new Worker('./geometry-worker.js?v=4.0.8')}catch{return}let schedule=()=>{if(generation===contourGeneration&&cameraStream)contourTimer=setTimeout(tick,700)};
  let tick=()=>{if(!cameraStream||generation!==contourGeneration)return;if(capturePending||!video.videoWidth||resourceBlocked){schedule();return}let k=400/Math.max(video.videoWidth,video.videoHeight);sample.width=Math.max(1,Math.round(video.videoWidth*k));sample.height=Math.max(1,Math.round(video.videoHeight*k));let ctx=sample.getContext('2d',{willReadFrequently:true});ctx.drawImage(video,0,0,sample.width,sample.height);let data=ctx.getImageData(0,0,sample.width,sample.height).data;try{contourWorker.postMessage({id:generation,data,w:sample.width,h:sample.height,detectOnly:true},[data.buffer])}catch{schedule()}};
  contourWorker.onmessage=e=>{if(generation!==contourGeneration)return;let model=e.data.model,ctx=overlay.getContext('2d');overlay.width=sample.width;overlay.height=sample.height;if(model){let map=ScanGeometry.mapFor(model);if(map){ctx.strokeStyle='#fff';ctx.shadowColor='#111';ctx.shadowBlur=3;ctx.fillStyle=ctx.strokeStyle;ctx.lineWidth=1.6;ctx.beginPath();let path=ScanGeometry.visibleOutline(model);path.forEach(([x,y],i)=>i?ctx.lineTo(x*overlay.width,y*overlay.height):ctx.moveTo(x*overlay.width,y*overlay.height));ctx.closePath();ctx.stroke();for(let [x,y] of ScanGeometry.clipPolygon(model.quad)){ctx.beginPath();ctx.arc(x*overlay.width,y*overlay.height,2.6,0,Math.PI*2);ctx.fill()}}label.textContent=model.partial?'Часть поля за кадром · проверь текст':model.curved?'Изгиб страницы':'Контур документа'}else{label.textContent='Поиск границ и строк';label.classList.remove('found')}schedule()};
  contourWorker.onerror=()=>{label.textContent='Контур проверяется после снимка';stopContourPreview()};tick()
 }
 function cameraStop(){if(!nativePending&&!$('cameraDialog').open)releaseEmptyAppend();cameraEpoch++;stopContourPreview();cameraStream?.getTracks().forEach(t=>t.stop());cameraStream=null;$('cameraVideo').srcObject=null;renderAll();pump()}
-function takePhoto(){let v=$('cameraVideo');if(!v.videoWidth||busy||cameraFinishing||updating||resourceBlocked||autoSaveReason||cameraBacklogFull()||capturePending>=2||exposureCount()+capturePending>=batchLimit)return;let c=newCanvas(v.videoWidth,v.videoHeight),captureMode={...captureOptions(),fromCamera:true};c.getContext('2d').drawImage(v,0,0);capturePending++;renderMeta();captureTail=captureTail.catch(()=>{}).then(async()=>{try{let b=await canvasBlob(c,'image/jpeg',captureMode.quality),f=new File([b],'Снимок-'+String(shots.length+1).padStart(3,'0')+'.jpg',{type:'image/jpeg'});if(await addFiles([f],true,captureMode)!==1)captureFailures++}catch(e){captureFailures++;toast('Снимок не сохранён: '+e.message,true)}finally{c.width=c.height=1;capturePending--;renderMeta();if(!cameraStream)renderAll();pump()}})}
+function takePhoto(){let v=$('cameraVideo');if(!v.videoWidth||busy||cameraFinishing||updating||resourceBlocked||autoSaveReason||cameraBacklogFull()||capturePending>=2||exposureCount()+capturePending>=batchLimit)return;let c=newCanvas(v.videoWidth,v.videoHeight),captureMode={...captureOptions(),fromCamera:true};c.getContext('2d').drawImage(v,0,0);capturePending++;if(!lightMode&&(!navigator.deviceMemory||navigator.deviceMemory>=4))warmOrientationWorker();renderMeta();captureTail=captureTail.catch(()=>{}).then(async()=>{try{let b=await canvasBlob(c,'image/jpeg',captureMode.quality),f=new File([b],'Снимок-'+String(shots.length+1).padStart(3,'0')+'.jpg',{type:'image/jpeg'});if(await addFiles([f],true,captureMode)!==1)captureFailures++}catch(e){captureFailures++;toast('Снимок не сохранён: '+e.message,true)}finally{c.width=c.height=1;capturePending--;renderMeta();if(!cameraStream)renderAll();pump()}})}
 async function finishCameraPDF(){
  if(cameraFinishing||busy||updating||(!shots.length&&!capturePending))return;
  cameraFinishing=true;stopContourPreview();renderMeta();
@@ -666,7 +682,7 @@ async function recognizeForExport(list=shots,force=false){
   let w=null,initError=null,done=0;
   try{for(let s of list){checkCancel();if(!force&&s.ocrGeometry>=34&&s.ocrLanguage===settings.language&&s.results?.length===1&&!s.results.some(p=>p.ocrError)){done++;continue}
     if(!await checkProcessing())throw Error('Недостаточно ресурсов для OCR. PDF и изображения доступны без распознавания.');
-    if(!(s.imageVersion>=34)){let cv=await pageCanvas(s,regions(s)[0],true,lightMode?1600:2600);try{await storePage(s,cv,await canvasBlob(cv,'image/jpeg',.92));s.imageVersion=361}finally{cv.width=cv.height=1}}ocrPageIndex=done;ocrTotal=list.length;updateProgress(done,list.length,'Распознавание текста');
+    if(!(s.imageVersion>=34)){let cv=await pageCanvas(s,regions(s)[0],true,pagePixelLimit(s));try{await storePage(s,cv,await canvasBlob(cv,'image/jpeg',pdfQuality(s)));s.imageVersion=361}finally{cv.width=cv.height=1}}ocrPageIndex=done;ocrTotal=list.length;updateProgress(done,list.length,'Распознавание текста');
     if(!w&&!initError){try{w=await createOCRWorker();await w.setParameters({tessedit_pageseg_mode:'3',preserve_interword_spaces:'1'})}catch(e){initError=String(e.message||e);resourceNotice('Не удалось запустить OCR: '+initError+'. Проверь интернет и язык; повтори текстовый экспорт.')}}
     let results=[];for(let r of regions(s)){checkCancel();try{if(initError)throw Error(initError);results.push(await recognizeRegion(s,r,w))}catch(e){results.push(fallbackPage(r,String(e.message||e)))}}
     checkCancel();s.results=orderBook(s,results);s.ocrGeometry=s.imageVersion;s.ocrLanguage=settings.language;s.ocrState=s.results.some(p=>p.ocrError)?'error':'done';s.state=s.ocrState==='error'?'error':'done';s.error=s.ocrState==='error'?(s.results.find(p=>p.ocrError)?.ocrError||'OCR не завершён'):'';
@@ -793,7 +809,7 @@ async function finishDocument(){
   checkCancel();progressExport(i,shots.length);
   if(s.pdfPage&&!s.pdfDirty)continue;
   let cv;
-  try{cv=await pageCanvas(s,regions(s)[0],true,lightMode||processingBlocked?1600:2600);await storePage(s,cv,await canvasBlob(cv,'image/jpeg',.92))}catch(e){if(cv)cv.width=cv.height=1;if(e.name==='QuotaExceededError'||lightMode)throw e;lightMode=true;cv=await pageCanvas(s,regions(s)[0],true,1600);await storePage(s,cv,await canvasBlob(cv,'image/jpeg',.90))}finally{if(cv)cv.width=cv.height=1}
+  try{cv=await pageCanvas(s,regions(s)[0],true,pagePixelLimit(s));await storePage(s,cv,await canvasBlob(cv,'image/jpeg',pdfQuality(s)))}catch(e){if(cv)cv.width=cv.height=1;if(e.name==='QuotaExceededError'||lightMode)throw e;lightMode=true;cv=await pageCanvas(s,regions(s)[0],true,1600);await storePage(s,cv,await canvasBlob(cv,'image/jpeg',.90))}finally{if(cv)cv.width=cv.height=1}
   s.state='done'
  }
  checkCancel();return null
@@ -1047,7 +1063,7 @@ async function filePage(blob,name,key,max){
   return {count:images.length,rotation:n=>pageRotation(legacy.record.index.parts[n]),read:async n=>{if(!images[n])throw Error('Номер страницы вне диапазона');return images[n][1]}}
  }
  let viewerRun=0,viewerState=null;
- const viewerMinZoom=.25,viewerMaxZoom=3;
+ const viewerMinZoom=.25,viewerMaxZoom=5;
  function releaseViewerCanvas(){const body=$('firstPageBody');for(const c of body.querySelectorAll('canvas'))c.width=c.height=1;body.replaceChildren()}
  function viewerControls(state){
   const n=state?.count||0;
@@ -1185,8 +1201,16 @@ async function filePage(blob,name,key,max){
    const after=c.getBoundingClientRect();
    body.scrollBy(after.left+u*after.width-x,after.top+v*after.height-y)
   }
-  $('viewerZoomIn').onclick=()=>zoom(Math.floor(viewerState.zoom*4+1)/4);
-  $('viewerZoomOut').onclick=()=>zoom(Math.ceil(viewerState.zoom*4-1)/4);
+  // Quarter steps up to 300%, then 400% and 500%. A pinch can end
+  // between stops, so round toward the next stop in the requested direction.
+  function stepZoom(up){
+   const z=viewerState?.zoom;
+   if(!z)return;
+   const scale=(up?z>=3:z>3)?1:4;
+   zoom((up?Math.floor(z*scale)+1:Math.ceil(z*scale)-1)/scale)
+  }
+  $('viewerZoomIn').onclick=()=>stepZoom(true);
+  $('viewerZoomOut').onclick=()=>stepZoom(false);
   $('viewerZoomReset').onclick=()=>{if(viewerState){viewerState.zoom=1;viewerLayout(true)}};
   body.addEventListener('wheel',e=>{
    if(!viewerState||!(e.ctrlKey||e.metaKey))return;
@@ -1318,9 +1342,13 @@ async function autoSaveAvailable(){
  try{await saveCheckpoint()}catch{}
  switchTab('files');resourceNotice('Готовые страницы доступны в черновике PDF. Не закрывай приложение до обработки остальных страниц.');autoSaveReason=''
 }
-function concurrency(){if(lightMode)return 1;let ram=navigator.deviceMemory||0,cores=navigator.hardwareConcurrency||1;return ram>=8&&cores>=6?2:1}
+function concurrency(){
+ if(lightMode||shots.some(s=>(s.state==='queued'||running.has(s.id))&&pagePixelLimit(s)>2600))return 1;
+ const ram=navigator.deviceMemory||0,cores=navigator.hardwareConcurrency||1;
+ return ram>=8&&cores>=6?2:1
+}
 async function persistQueue(){await writing;await dbPut('meta','project',meta());$('saveStatus').textContent='Сохранено на устройстве'}
-async function runShot(s){try{s.edgeUncertain=false;for(let r of regions(s)){let c=await pageCanvas(s,r,true,lightMode?1600:2600);try{await storePage(s,c,await canvasBlob(c,'image/jpeg',.92))}finally{c.width=c.height=1}}s.imageVersion=361;s.state=s.ocrState==='error'?'error':'done';s.error=s.ocrState==='error'?s.error:'';await persistQueue();if(cloudProvider==='gdrive'&&driveMode==='api')enqueueCloud(s);else if(cloudFolder&&!s.pdfOnly){for(let [i,r] of regions(s).entries()){let b=await dbGet('images',processedKey(s,r));if(b)writeCloudFile(shotName(s,i),b,'processed').catch(()=>{})}}}catch(e){s.error=String(e?.message||e||'Не удалось обработать страницу');if(processingBlocked||e?.name==='QuotaExceededError'){s.state='queued';paused=true;requestAutoSave('processing');resourceNotice('Обработка приостановлена. Не закрывай приложение. Освободи место или выбери облегчённый режим.')}else{s.state='error';resourceNotice('Не удалось обработать '+s.name+'. Повтори обработку до закрытия приложения.')}await persistQueue().catch(()=>{})}finally{dropScanPreview(s);running.delete(s.id);if(s.pdfOnly)trimCameraFrames();renderMeta();if(!cameraStream){renderGrid();if(selected===s.id&&!cornerEdit)renderPreview()}if(tab==='review')updateResultList();pump()}}
+async function runShot(s){try{s.edgeUncertain=false;for(let r of regions(s)){let c=await pageCanvas(s,r,true,pagePixelLimit(s));try{await storePage(s,c,await canvasBlob(c,'image/jpeg',pdfQuality(s)))}finally{c.width=c.height=1}}s.imageVersion=361;s.state=s.ocrState==='error'?'error':'done';s.error=s.ocrState==='error'?s.error:'';await persistQueue();if(cloudProvider==='gdrive'&&driveMode==='api')enqueueCloud(s);else if(cloudFolder&&!s.pdfOnly){for(let [i,r] of regions(s).entries()){let b=await dbGet('images',processedKey(s,r));if(b)writeCloudFile(shotName(s,i),b,'processed').catch(()=>{})}}}catch(e){s.error=String(e?.message||e||'Не удалось обработать страницу');if(processingBlocked||e?.name==='QuotaExceededError'){s.state='queued';paused=true;requestAutoSave('processing');resourceNotice('Обработка приостановлена. Не закрывай приложение. Освободи место или выбери облегчённый режим.')}else{s.state='error';resourceNotice('Не удалось обработать '+s.name+'. Повтори обработку до закрытия приложения.')}await persistQueue().catch(()=>{})}finally{dropScanPreview(s);running.delete(s.id);if(s.pdfOnly)trimCameraFrames();renderMeta();if(!cameraStream){renderGrid();if(selected===s.id&&!cornerEdit)renderPreview()}if(tab==='review')updateResultList();pump()}}
 function canProcessPage(){
  // Naming locks out other exports. Rendering can continue while the user types.
  return db&&(!busy||$('documentNameDialog')?.open)&&!paused&&!cameraFinishing&&!updating&&
@@ -1371,10 +1399,10 @@ function fallbackResults(s,reason){return orderBook(s,regions(s).map(r=>fallback
 function preserveUncertain(blocks,data){let text=blocks.filter(b=>b.type==='text');if(!text.length||((data.confidence||0)<25&&text.every(b=>b.confidence<35)))return [{id:uid(),type:'image',box:{x:0,y:0,w:1,h:1},uncertain:true,excluded:false}];return blocks.map(b=>{if(b.type!=='text')return b;let bad=/[�\p{Co}]/u.test(b.text),conf=b.confidence??data.confidence??0;if(b.noLayout)return {...b,uncertain:conf<75||bad};if(conf<35||bad)return {...b,type:'image',uncertain:true,excluded:false,ocrCandidate:b.text};return {...b,uncertain:conf<75}})}
 async function checkProcessing(){let free=await estimateSpace();let need=(lightMode?20:64)*MB*(running.size+1);let ram=navigator.deviceMemory||0;if(!lightMode&&((free!==null&&free<need+reserveBytes())||(ram>0&&ram<2))){lightMode=true;need=20*MB*(running.size+1)}if((free!==null&&free<Math.max(8*MB,reserveBytes(0)))||(!lightMode&&ram>0&&ram<2)){processingBlocked=true;requestAutoSave('processing');resourceNotice('Не хватает ресурсов для обработки. Оригиналы остаются в очереди. Закрой другие приложения, включи облегчённую обработку (1600 px, один процесс) или сохрани пакет и освободи место.');return false}processingBlocked=false;return true}
 async function extendBatch(){if(batchLimit!==BASE_LIMIT||exposureCount()<BASE_LIMIT)return;let free=await estimateSpace(),avg=shots.reduce((n,s)=>n+s.size,0)/Math.max(1,exposureCount()),need=Math.max(100*MB,avg*100*3)+128*MB;let ram=navigator.deviceMemory||0,cores=navigator.hardwareConcurrency||0;if(free===null||free<need||ram<4||cores<4||processingBlocked||resourceBlocked){resourceNotice('Расширение не подтверждено: необходимо примерно '+fileBytes(need)+' свободной квоты и достаточные ресурсы. Сохрани пакет и начни следующий.');return false}if(!confirm('Ресурсы по доступным оценкам достаточны. Добавить ещё 100 снимков?'))return false;batchLimit=HARD_LIMIT;await persistQueue();renderMeta();return true}
-async function replaceShot(id,f){let i=shots.findIndex(s=>s.id===id),old=shots[i];if(!old||old.state==='processing'||adding||capturePending||busy)return;if(!await checkSpace(f.size*2+4*MB))return;adding=true;let newId=uid(),c;try{c=drawScaled(await loadImage(f),300);if(!old.pdfOnly)await dbPut('images',newId,f);let fresh={...old,pdfPage:null,id:newId,name:f.name||old.name,size:f.size,type:f.type||'image/jpeg',thumb:c.toDataURL('image/jpeg',.7),rotation:0,savedCorners:null,corners:null,manualBoundary:null,savedBoundary:null,fullFrame:false,geometry:null,edgeUncertain:false,results:[],imageVersion:0,ocrGeometry:0,ocrState:null,state:'queued',error:''};if(old.pdfOnly)cameraFrames.set(fresh,f);shots[i]=fresh;try{await saveCheckpoint()}catch(e){shots[i]=old;await dbDelete('images',newId).catch(()=>{});throw e}selected=newId;activeResult=null;await dbDelete('images',id).catch(()=>{});await deleteProcessed(old);if(cloudProvider==='gdrive'&&driveMode==='api')enqueueCloud(fresh);toast('Снимок заменён без изменения номера.')}catch(e){resourceNotice('Пересъёмка не сохранена: '+e.message)}finally{if(c)c.width=c.height=1;adding=false;renderAll();pump()}}
+async function replaceShot(id,f){let i=shots.findIndex(s=>s.id===id),old=shots[i];if(!old||old.state==='processing'||adding||capturePending||busy)return;if(!await checkSpace(f.size*2+4*MB))return;adding=true;let newId=uid(),c;try{const image=await loadImage(f),sourceLongSide=Math.max(image.width||0,image.height||0);c=drawScaled(image,300);if(!old.pdfOnly)await dbPut('images',newId,f);let fresh={...old,sourceLongSide,pdfPage:null,id:newId,name:f.name||old.name,size:f.size,type:f.type||'image/jpeg',thumb:c.toDataURL('image/jpeg',.7),rotation:0,savedCorners:null,corners:null,manualBoundary:null,savedBoundary:null,fullFrame:false,geometry:null,edgeUncertain:false,results:[],imageVersion:0,ocrGeometry:0,ocrState:null,state:'queued',error:''};if(old.pdfOnly)cameraFrames.set(fresh,f);shots[i]=fresh;try{await saveCheckpoint()}catch(e){shots[i]=old;await dbDelete('images',newId).catch(()=>{});throw e}selected=newId;activeResult=null;await dbDelete('images',id).catch(()=>{});await deleteProcessed(old);if(cloudProvider==='gdrive'&&driveMode==='api')enqueueCloud(fresh);toast('Снимок заменён без изменения номера.')}catch(e){resourceNotice('Пересъёмка не сохранена: '+e.message)}finally{if(c)c.width=c.height=1;adding=false;renderAll();pump()}}
 const RETRY_MS=60000, MAX_RETRIES=3;
 async function retryDrive(fn,wait=ms=>new Promise(r=>setTimeout(r,ms))){let last;for(let i=0;i<=MAX_RETRIES;i++){try{return await fn()}catch(e){last=e;if(i<MAX_RETRIES){$('cloudStatus').textContent='Локальная копия сохранена. Повтор '+(i+1)+'/'+MAX_RETRIES+' через 60 секунд.';await wait(RETRY_MS)}}}throw last}
-const APP_VERSION='4.0.7';
+const APP_VERSION='4.0.8';
 function compareVersions(a,b){const av=String(a).split('.').map(Number),bv=String(b).split('.').map(Number);for(let i=0;i<Math.max(av.length,bv.length);i++){let diff=(av[i]||0)-(bv[i]||0);if(diff)return Math.sign(diff)}return 0}
 async function latestRelease(){const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),10000);try{const r=await fetch('./release.json',{cache:'no-store',signal:controller.signal});if(!r.ok)throw Error('Сервер обновлений недоступен');const v=(await r.json()).version;if(typeof v!=='string'||!/^\d+\.\d+(?:\.\d+)?$/.test(v))throw Error('Не удалось проверить номер версии');return v}finally{clearTimeout(timer)}}
 let lastReleaseCheck=0;

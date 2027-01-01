@@ -8,6 +8,8 @@
  };
  await wait(()=>document.body.classList.contains('studio'));
  check(!shots.length&&!appendSession,'already in use');
+ check(!$('captureView').contains($('language'))&&$('textExportOptions').contains($('language')),'preview OCR controls');
+ check(!orientationWorker&&!worker,'unrequested model before scanning');
  const page=newCanvas(960,1280),g=page.getContext('2d'),shade=g.createLinearGradient(0,0,960,0);
  shade.addColorStop(0,'#9c978f');shade.addColorStop(1,'#e9e6df');
  g.fillStyle=shade;g.fillRect(0,0,page.width,page.height);
@@ -82,8 +84,14 @@
  for(let i=0;i<3;i++)$('viewerZoomOut').click();
  check(viewerState.zoom===.25&&$('viewerZoomOut').disabled,'min zoom');
  for(let i=0;i<11;i++)$('viewerZoomIn').click();
- check(viewerState.zoom===3&&$('viewerZoomIn').disabled,'max zoom');
+ check(viewerState.zoom===3&&!$('viewerZoomIn').disabled,'300% zoom');
+ $('viewerZoomIn').click();
+ check(viewerState.zoom===4&&$('viewerZoomReset').textContent==='400%','400% zoom');
+ $('viewerZoomIn').click();
+ check(viewerState.zoom===5&&$('viewerZoomIn').disabled&&$('viewerZoomReset').textContent==='500%','max zoom');
+ $('viewerZoomOut').click();
+ check(viewerState.zoom===4&&!$('viewerZoomIn').disabled,'zoom back to 400%');
  $('viewerZoomReset').click();
  check(viewerState.zoom===1,'reset zoom');
- window.scanCheck='PASS OSD '+result.join('/')+' A4 '+p.w+'x'+p.h+' shutter-only RAM to PDF, live thumbnail, recovery, viewer 25–300%, white/black/blue '+[white,black,blue]
+ window.scanCheck='PASS OSD '+result.join('/')+' A4 '+p.w+'x'+p.h+' shutter-only RAM to PDF, live thumbnail, recovery, viewer 25–500%, white/black/blue '+[white,black,blue]
 })().catch(e=>{window.scanCheck='FAIL '+String(e.message||e).slice(0,240)});

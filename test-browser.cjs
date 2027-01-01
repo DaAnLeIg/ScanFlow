@@ -149,9 +149,26 @@ assert.equal(await p.locator('#viewerZoomReset').textContent(),'25%');
 await click('viewerZoomReset');
 assert.equal(await ev('viewerState.zoom'),1);
 for(let i=0;i<8;i++)await click('viewerZoomIn');
-assert.equal(await ev('viewerState.zoom'),3);
-assert(await p.locator('#viewerZoomIn').isDisabled());
-assert.equal(await p.locator('#viewerZoomReset').textContent(),'300%');
+for(const [z,action] of [[3,null],[4,'In'],[5,'In'],[4,'Out'],[3,'Out'],[2.75,'Out']]){
+ if(action)await click('viewerZoom'+action);
+ assert.equal(await ev('viewerState.zoom'),z);
+ assert.equal(await p.locator('#viewerZoomIn').isDisabled(),z===5);
+ assert.equal(await p.locator('#viewerZoomReset').textContent(),(z*100)+'%');
+}
+// Zoom from fit around the middle of the visible page. Only the page
+// viewport should scroll, including when scrollLeft is negative in RTL.
+for(const dir of ['rtl','ltr']){
+ await p.evaluate(d=>document.dir=d,dir);
+ await click('viewerZoomReset');
+ assert(await p.evaluate(()=>{
+  const body=document.getElementById('firstPageBody'),page=body.querySelector('canvas');
+  const rect=body.getBoundingClientRect(),x=rect.left+rect.width/2,y=rect.top+rect.height/2;
+  body.dispatchEvent(new WheelEvent('wheel',{ctrlKey:true,deltaY:-900,clientX:x,clientY:y,cancelable:true}));
+  const r=page.getBoundingClientRect();
+  return viewerState.zoom===5&&Math.abs((x-r.left)/r.width-.5)<.04&&Math.abs((y-r.top)/r.height-.5)<.04&&
+   document.documentElement.scrollWidth<=innerWidth&&body.scrollWidth>body.clientWidth
+ }),dir+' zoom centre and viewport')
+}
 await click('viewerZoomReset');
 await click('viewerMore');
 const moreSheet=p.locator('dialog.sheet4[open]');
@@ -177,7 +194,7 @@ const selectThumb=async page=>{
  assert(Math.abs(ratio/shown-1)<.04,'thumbnail must match displayed rotation')
 };
 await selectThumb(0);await selectThumb(1);
-console.log('PASS: responsive viewer, 25–300% zoom, rotated thumbnails, direct append cancellation and compact More menu');
+console.log('PASS: responsive viewer, 25–500% zoom, rotated thumbnails, direct append cancellation and compact More menu');
 p.once('dialog',d=>d.accept());await ev('editViewerPage("delete")');assert.equal(await ev('viewerState.count'),1);
 await ev('editViewerPage("undo")');assert.equal(await ev('viewerState.count'),2);
 await ev('firstPageDialog.close()');await wait('!viewerState');
@@ -188,6 +205,24 @@ await click('cameraBtn');await click('book4');await wait('cameraVideo.videoWidth
 await wait('shots.length===2&&!capturePending');assert.equal(await ev('exposureCount()'),1);
 await waitForAutoScan(2);
 await click('cameraReview');await wait('!running.size && !cameraDialog.open');
+assert.equal(await p.locator('#captureView #language,#captureView #textExportOptions,#captureView #repairOCR').count(),0);
+assert.equal(await p.locator('dialog.sheet4 #textExportOptions #language').count(),1);
+assert(await p.evaluate(async()=>{
+ const original=[autoOrientCanvas,createOCRWorker,scriptInfo,pageCanvas];
+ const s=getShot(),version=s.imageVersion;
+ let analysis=0;
+ try{
+  autoOrientCanvas=createOCRWorker=scriptInfo=pageCanvas=()=>{analysis++;throw Error('preview started analysis')};
+  await renderPreview();
+  // An older draft with a committed page should be readable directly too.
+  s.imageVersion=0;await renderPreview();
+  return !analysis&&$('previewCanvas').dataset.shot===s.id&&$('previewCanvas').width>0
+ }finally{
+  [autoOrientCanvas,createOCRWorker,scriptInfo,pageCanvas]=original;
+  s.imageVersion=version
+ }
+}));
+console.log('PASS: read-only preview, language settings outside the editor, no language or orientation jobs');
 await click('fold4');await p.locator('.sheet4[open] button').last().click();
 await wait('!running.size && !shots.some(p=>p.spread.uncertain)');
 await wait("shots.every(s=>s.state==='done')");
@@ -198,7 +233,11 @@ for(const [width,height] of [[320,650],[390,844],[844,390],[810,1080],[1280,800]
 await click('manualCorners');await wait('cornerEdit?.source&&previewCanvas.width>0');
 await click('applyCorners');await wait("!cornerEdit&&shots.every(s=>s.state==='done')");
 assert(await ev('!!getShot().corners || !!getShot().manualBoundary'));
-await ev("settings.language='eng'");
+await p.getByRole('button',{name:'Настройки',exact:true}).click();
+await p.locator('#textExportOptions summary').click();
+await p.selectOption('#language','eng');
+assert.equal(await ev('settings.language'),'eng');
+await p.getByRole('button',{name:'Закрыть',exact:true}).click();
 for(const format of ['jpg','png','docx']){
  const start=await ev('localExportKeys().then(a=>a.length)');
  await p.evaluate(f=>{void exportFormat(f)},format);await click('documentNameSave');await wait('!busy');

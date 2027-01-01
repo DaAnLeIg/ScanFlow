@@ -110,10 +110,10 @@ function compactPage(lines,count,px,limit){
   assert.equal(await api.detectOrientation({detect:async()=>readings.shift()},manual),expected)
  }
  // A tilted sparse proxy must not become a 90° correction without a
- // successful second measurement. Reject inconsistent scripts too.
- for(const [second,script,expected] of [[180,'Latin',0],[0,'Latin',null],[180,'Arabic',null]]){
-  const reading=(angle,name)=>({data:{orientation_degrees:angle,orientation_confidence:2.5,script:name}});
-  const reads=[reading(0,'Latin'),reading(second,script)];
+ // successful second measurement. Ignore script labels entirely.
+ for(const [second,confidence,expected] of [[180,2.5,0],[0,2.5,null],[180,1.7,null]]){
+  const reading=angle=>({data:{orientation_degrees:angle,orientation_confidence:confidence,get script(){throw Error('unexpected script lookup')}}});
+  const reads=[reading(0),reading(second)];
   assert.equal(await api.detectOrientation({detect:async()=>reads.shift()},manual,{sparse:true,offset:90}),expected)
  }
  console.log('PASS blank page, manual priority and weak orientation confirmation')

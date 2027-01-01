@@ -738,10 +738,55 @@ function normalizePaper(data,w,h,shadow=false){
     deficit=Math.max(deficit,Math.min(signal*1.65,paper*.22))
    }
    const gain=shadow?clamp(760/paper,3.2,7):clamp(1000/paper,4.7,10);
-   out[k]=clamp(255-deficit*gain,0,255);weight[k]=Math.round(255*(1-p));
+   let value=clamp(255-deficit*gain,0,255);
+   // On dark type the high gain needed by faint ink can saturate even
+   // partially covered pixels. Recover the measured edge *before* clipping,
+   // including the light gap between two close strokes. Use the existing
+   // paper and figure masks and only adapt next to a darker ink sample.
+   if(p<.10&&deficit>0&&l>paper*.22&&l<paper-4){
+    const low=Math.min(lum[left],lum[right],lum[up],lum[down]);
+    const depth=paper-low;
+    if(depth>paper*.22&&l-low>5){
+     const t=clamp((paper-l-threshold*.55)/(depth-threshold*.55),0,1);
+     const edge=255*(1-t*t*(3-2*t));
+     const strength=clamp((depth/paper-.22)*5,0,1)*clamp((l-low-5)/18,0,1);
+     value+=Math.max(0,edge-value)*strength
+    }
+   }
+   out[k]=value;weight[k]=Math.round(255*(1-p));
   }
  }
- for(let y=0;y<h;y++)for(let x=0;x<w;x++){let k=y*w+x,o=k*4,f=weight[k]/255;if(!f)continue;let l=out[k],avg=(out[k-(x>0?1:0)]+out[k+(x<w-1?1:0)]+out[k-(y>0?w:0)]+out[k+(y<h-1?w:0)])/4;let value=clamp(l+clamp((shadow?.12:.35)*(l-avg),-20,20),0,255);for(let z=0;z<3;z++)data[o+z]=Math.round(data[o+z]*(1-f)+value*f)}
+ // Range-limit the high-pass correction to avoid bright/dark ringing.
+ // A masked-out pixel does not supply a valid luma sample for its neighbours.
+ for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+  const k=y*w+x,o=k*4,alpha=weight[k];
+  if(!alpha)continue;
+  const l=out[k];
+  // Most of the sheet is neutral paper. Skip blending and neighbour reads.
+  if(alpha===255&&(l===255||l===0)){data[o]=data[o+1]=data[o+2]=l;continue}
+  let value=l;
+  if(l>0&&l<255&&alpha>=230&&x&&x<w-1&&y&&y<h-1&&
+     Math.min(weight[k-1],weight[k+1],weight[k-w],weight[k+w])>225){
+   const a=out[k-1],b=out[k+1],c=out[k-w],d=out[k+w];
+   const lo=Math.min(l,a,b,c,d),hi=Math.max(l,a,b,c,d);
+   const gain=(shadow?.55:1.15)*clamp((hi-lo-16)/65,0,1);
+   let floor=lo,ceiling=hi;
+   // Preserve contrast on narrow strokes and counters. Only allow an
+   // extremum to deepen when bounded on both sides, never on an open edge.
+   if(hi-lo>36&&x>1&&x<w-2&&y>1&&y<h-2&&
+      Math.min(weight[k-2],weight[k+2],weight[k-2*w],weight[k+2*w])>225){
+    const left=out[k-2],right=out[k+2],above=out[k-w*2],below=out[k+w*2];
+    if(l===lo&&(Math.min(left,right)>l+30||Math.min(above,below)>l+30))floor=Math.max(0,lo-20);
+    if(l===hi&&(Math.max(left,right)<l-30||Math.max(above,below)<l-30))ceiling=Math.min(255,hi+20)
+   }
+   value=clamp(l+clamp(gain*(l-(a+b+c+d)*.25),-40,40),floor,ceiling)
+  }
+  if(alpha===255)data[o]=data[o+1]=data[o+2]=Math.round(value);
+  else{
+   const f=alpha/255;
+   for(let z=0;z<3;z++)data[o+z]=Math.round(data[o+z]*(1-f)+value*f)
+  }
+ }
  return data
 }
 function improve(data,w,h,kind='smart'){

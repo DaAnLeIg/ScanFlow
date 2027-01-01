@@ -57,7 +57,9 @@ p.once('dialog',d=>d.accept('Folder A'));
 await p.getByRole('button',{name:'Новая папка'}).click();
 await wait('folder==="Folder A"');
 const waitForAutoScan=async n=>{
- await wait("cameraDialog.open && shots.length==="+n+" && shots.every(s=>s.state==='done'&&s.pdfPage&&!s.pdfDirty) && !running.size");
+ await wait("shots.length==="+n+" && shots.every(s=>s.state==='done'||s.state==='error') && !running.size");
+ const status=await ev("shots.map(s=>[s.state,s.error,!!s.pdfPage,!!s.pdfDirty,s.orientationStatus])");
+ assert(status.every(([state,,ready,dirty])=>state==='done'&&ready&&!dirty),JSON.stringify(status));
  assert(await p.evaluate(async()=>{
   const s=shots.at(-1);
   return cameraDialog.open && !captureBtn.disabled && thumb4.getAttribute('src')===s.thumb &&

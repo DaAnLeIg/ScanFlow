@@ -54,6 +54,18 @@ public final class ScanActivity extends ComponentActivity {
             @Override public void onPageFinished(WebView v,String url){
                 if((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE)==0)return;
                 v.postDelayed(()->v.evaluateJavascript("JSON.stringify([document.body.classList.contains('studio'),document.querySelector('.version')?.innerText,document.getElementById('cameraBtn')?.offsetWidth>0,document.getElementById('search4')?.offsetWidth>0,typeof ScanExport,document.documentElement.scrollWidth<=innerWidth])",x->android.util.Log.i("ScanSmoke",x)),3500);
+                if(getIntent().getBooleanExtra("verifyScan",false)){
+                    v.postDelayed(()->{
+                        v.evaluateJavascript("(()=>{const t=document.createElement('script');t.src='./check-scan.js';document.head.append(t)})()",null);
+                        pollScanCheck(v,90);
+                    },8000);
+                }
+            }
+            private void pollScanCheck(WebView v,int left){
+                v.postDelayed(()->v.evaluateJavascript("window.scanCheck || null",x->{
+                    if(x!=null&&!"null".equals(x))android.util.Log.i("ScanCheck",x);
+                    else if(left>0)pollScanCheck(v,left-1);
+                }),1500);
             }
             @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r){return true;}
             @Override public WebResourceResponse shouldInterceptRequest(WebView v,WebResourceRequest r){

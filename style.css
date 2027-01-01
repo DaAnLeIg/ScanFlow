@@ -158,7 +158,7 @@
 .studio .modes4{justify-content:center;padding:4px}
 .studio #cameraDialog .camera-controls{display:grid;grid-template-columns:1fr 1fr 1fr;justify-items:center;align-items:center;padding:4px 8px calc(8px + env(safe-area-inset-bottom));gap:4px;flex:none}
 .studio #cameraDialog #cameraReview{display:flex;padding:0;min-height:0;border:0;background:transparent;color:white;align-items:center;gap:4px}
-#thumb4{width:32px;height:38px;border-radius:4px;object-fit:cover}
+#thumb4{width:32px;height:38px;border-radius:4px;object-fit:contain}
 .studio #cameraCount{color:white}
 .done4{display:grid;gap:3px;justify-items:center}
 .studio #cameraDialog #cameraDone{min-width:0;min-height:38px;padding:7px 10px}

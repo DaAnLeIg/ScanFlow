@@ -217,3 +217,22 @@ console.log('3.6.4: rotation, occlusion, off-frame margins and text-only warp pa
  assert.ok(a[(190*w+240)*4]>=248,'white margin above panel');
  assert.ok(a[(360*w+240)*4]>=248,'white margin below panel')
 }
+
+// Camera A4 fit stretches a detected sheet, without clipping edges or forcing
+// a receipt or explicit original to fill the entire output.
+{
+ const source=()=>render(W,H,shapes[0][1]);
+ for(const turned of [false,true]){
+  const l=G.a4Layout(turned?800:600,turned?600:800,2600,true);
+  assert.equal(l.x,0);assert.equal(l.y,0);
+  assert.equal(l.drawW,l.w);assert.equal(l.drawH,l.h);
+  assert.equal(l.w,turned?2600:1838)
+ }
+ const a=G.process(source(),W,H,{max:640,fillA4:true,cameraPage:true});
+ assert(a.status.fillA4&&a.layout.drawW===a.layout.w&&a.layout.drawH===a.layout.h);
+ for(const opts of [{enhance:'original'},{fullFrame:true},{corners:[[.3,.1],[.6,.1],[.6,.9],[.3,.9]]}]){
+  const b=G.process(source(),W,H,{...opts,max:640,fillA4:true,cameraPage:true});
+  assert(!b.status.fillA4);assert(Math.abs(b.layout.drawW/b.layout.drawH-b.w/b.h)<1e-8)
+ }
+ console.log('PASS: A4 page coverage, landscape, original, receipt and full frame')
+}

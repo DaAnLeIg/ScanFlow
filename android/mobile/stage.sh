@@ -32,4 +32,9 @@ src="$tmp/node_modules/pdfjs-dist"
 mkdir -p "$out/pdfjs/build"
 cp "$src"/build/{pdf,pdf.worker}.mjs "$out/pdfjs/build/"
 cp -R "$src"/{cmaps,standard_fonts,wasm,LICENSE} "$out/pdfjs/"
+# Android's packager strips .gz from assets. Match the URL requested by the
+# offline worker explicitly, independent of Android Gradle Plugin behavior.
+rm -f "$out"/ocr/lang/*.traineddata
 bash stage-ocr.sh "$out/ocr"
+gzip -df "$out"/ocr/lang/*.traineddata.gz
+test -s "$out/ocr/lang/osd.traineddata"

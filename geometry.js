@@ -547,7 +547,7 @@ function warpOffset(m,u,v){let t=clamp((u-m.xs[0])/(m.xs[8]-m.xs[0])*8,0,8),i=Ma
 
 function printedToneMask(lum,w,h,reference){
  const k=Math.min(1,680/Math.max(w,h)),W=Math.max(1,Math.round(w*k)),H=Math.max(1,Math.round(h*k)),n=W*H;
- if(W<40||H<40||reference<170)return null;
+ if(W<40||H<40||reference<100)return null;
  const g=new Uint8Array(n),stride=W+1,ii=new Float64Array(stride*(H+1));
  for(let y=0;y<H;y++)for(let x=0;x<W;x++){
   let a=Math.floor(x*w/W),b=Math.max(a+1,Math.floor((x+1)*w/W)),c=Math.floor(y*h/H),d=Math.max(c+1,Math.floor((y+1)*h/H)),sum=0,count=0;
@@ -595,45 +595,98 @@ function normalizePaper(data,w,h,shadow=false){
   const i=ty*nx+tx,x0=Math.floor(tx*w/nx),x1=Math.floor((tx+1)*w/nx),y0=Math.floor(ty*h/ny),y1=Math.floor((ty+1)*h/ny),hist=new Uint32Array(256);let count=0;
   const step=Math.max(1,Math.floor(Math.min(x1-x0,y1-y0)/24));
   for(let y=y0;y<y1;y+=step)for(let x=x0;x<x1;x+=step){hist[lum[y*w+x]]++;count++}
-  const mid=quant(hist,count,.50),hi=quant(hist,count,.80);bg[i]=mid;noise[i]=clamp(4+1.45*(hi-mid),4,28);
+  // Estimate paper from the light cluster, not the median of ink and paper.
+  // A shadow darkens both paper and ink, so its absolute intensity is not
+  // evidence of a picture. Keep the noise gate below faint stroke contrast.
+  const mid=quant(hist,count,.67),hi=quant(hist,count,.86);
+  bg[i]=mid;noise[i]=clamp(4+1.55*(hi-quant(hist,count,.50)),4,14);
   let r=0,b=0,c=0,dark=0,solid=0;
-  for(let y=y0;y<y1;y+=step)for(let x=x0;x<x1;x+=step){const j=y*w+x,k=j*4,l=lum[j];if(l>=mid-7&&l<=hi+4){r+=data[k]-data[k+1];b+=data[k+2]-data[k+1];c++}if(l<mid-35)dark++;if(l<100)solid++}
-  cr[i]=r/Math.max(1,c);cb[i]=b/Math.max(1,c);if(mid<105||solid/count>.40||dark/count>.42)protect[i]=1;
+  for(let y=y0;y<y1;y+=step)for(let x=x0;x<x1;x+=step){const j=y*w+x,k=j*4,l=lum[j];if(l>=mid-7&&l<=hi+4){r+=data[k]-data[k+1];b+=data[k+2]-data[k+1];c++}if(l<mid-35)dark++;if(l<65)solid++}
+  cr[i]=r/Math.max(1,c);cb[i]=b/Math.max(1,c);if(mid<76||solid/count>.48||dark/count>.5)protect[i]=1;
  }
  const median=a=>{a.sort((x,y)=>x-y);return a[Math.floor(a.length/2)]||0};
- const valid=Array.from({length:n},(_,i)=>i).filter(i=>bg[i]>=110&&protect[i]===0);
+ const valid=Array.from({length:n},(_,i)=>i).filter(i=>bg[i]>=76&&protect[i]===0);
  const pr=median(valid.map(i=>cr[i])),pb=median(valid.map(i=>cb[i]));
  const bright=valid.map(i=>bg[i]).sort((a,b)=>a-b),ref=bright[Math.floor(bright.length*.72)]||0;
+ // Only remove a pronounced warm cast when it is common across the page.
+ const warm=pr>1&&pr<45&&pb<0&&pb>-72&&valid.length>n*.5&&
+  valid.filter(i=>Math.hypot(cr[i]-pr,cb[i]-pb)<16).length>valid.length*.58;
  const dark=new Uint8Array(n),connected=new Uint8Array(n),queue=[];
  for(let y=0;y<ny;y++)for(let x=0;x<nx;x++){const i=y*nx+x;
   const dot=cr[i]*pr+cb[i]*pb,mag=Math.hypot(cr[i],cb[i]),pm=Math.hypot(pr,pb);
-  const cast=pm>5&&mag<52&&dot>0&&Math.abs(cr[i]*pb-cb[i]*pr)<pm*12;
+  const cast=pm>5&&mag<(warm?78:52)&&dot>0&&Math.abs(cr[i]*pb-cb[i]*pr)<pm*12;
   if(!cast&&Math.hypot(cr[i]-pr,cb[i]-pb)>14)protect[i]=1;
-  if(ref>=170&&bg[i]<ref-34&&bg[i]>=105){dark[i]=1;if(x===0||y===0||x===nx-1||y===ny-1||Math.min(w,h)>1000&&(x===1||y===1||x===nx-2||y===ny-2)){connected[i]=1;queue.push(i)}}
+  if(ref>=100&&bg[i]<ref-34&&bg[i]>=76){dark[i]=1;if(x===0||y===0||x===nx-1||y===ny-1||Math.min(w,h)>1000&&(x===1||y===1||x===nx-2||y===ny-2)){connected[i]=1;queue.push(i)}}
  }
- for(let p=0;p<queue.length;p++){let i=queue[p],x=i%nx,y=Math.floor(i/nx);for(const k of [x?i-1:-1,x<nx-1?i+1:-1,y?i-nx:-1,y<ny-1?i+nx:-1])if(k>=0&&dark[k]&&!connected[k]){connected[k]=1;queue.push(k)}}
+ for(let i=0;i<n;i++)if(dark[i]&&!connected[i]){
+  // Preserve enclosed dark panels but allow paper under a gradual central
+  // shadow. A smooth climb to a bright tile distinguishes the latter.
+  for(const k of [i%nx?i-1:-1,i%nx<nx-1?i+1:-1,i-nx,i+nx])
+   if(k>=0&&k<n&&!dark[k]&&!protect[k]&&Math.abs(bg[k]-bg[i])<26){
+    connected[i]=1;queue.push(i);break
+   }
+ }
+ for(let j=0;j<queue.length;j++){
+  const i=queue[j],x=i%nx;
+  for(const k of [x?i-1:-1,x<nx-1?i+1:-1,i-nx,i+nx])
+   if(k>=0&&k<n&&dark[k]&&!connected[k]&&!protect[k]&&Math.abs(bg[k]-bg[i])<30){
+    connected[k]=1;queue.push(k)
+   }
+ }
  for(let i=0;i<n;i++)if(dark[i]&&!connected[i])protect[i]=1;
  const base=protect.slice();for(let y=0;y<ny;y++)for(let x=0;x<nx;x++){let i=y*nx+x;if(base[i])continue;for(const k of [x?i-1:-1,x<nx-1?i+1:-1,y?i-nx:-1,y<ny-1?i+nx:-1])if(k>=0&&base[k]&&Math.abs(bg[k]-bg[i])<22&&Math.hypot(cr[k]-cr[i],cb[k]-cb[i])<10&&bg[i]<ref-20)protect[i]=1}
  function smoothGrid(a){const b=a.slice();for(let y=0;y<ny;y++)for(let x=0;x<nx;x++){let vals=[];for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++)vals.push(a[clamp(y+dy,0,ny-1)*nx+clamp(x+dx,0,nx-1)]);b[y*nx+x]=median(vals)}return b}
  const B=smoothGrid(bg),N=smoothGrid(noise),figures=printedToneMask(lum,w,h,ref);
  // Background estimates in protected regions must not leak into adjacent paper.
  const paperWeights=Float32Array.from(protect,p=>1-p),paperValues=Float32Array.from(B,(v,i)=>v*paperWeights[i]);
+ // Bilinear interpolation across a sharp shadow edge predicts a paper
+ // level between light and shade. Limit correction there to levels supported
+ // by nearby paper pixels, avoiding an artificial dark stripe.
+ const low=B.slice(),probe=Math.max(3,Math.round(tile*.2));
+ for(let i=0;i<n;i++){
+  for(let y=Math.max(0,Math.floor(i/nx)-1);y<=Math.min(ny-1,Math.floor(i/nx)+1);y++)
+   for(let x=Math.max(0,i%nx-1);x<=Math.min(nx-1,i%nx+1);x++)
+    if(!protect[y*nx+x])low[i]=Math.min(low[i],B[y*nx+x])
+ }
  const out=new Uint8Array(lum.length),weight=new Uint8Array(lum.length);
- const xs=Array.from({length:w},(_,x)=>{let u=clamp((x+.5)*nx/w-.5,0,nx-1),i=Math.floor(u);return[i,Math.min(nx-1,i+1),u-i]});
+ const cols=new Uint8Array(w),fractions=new Float32Array(w);
+ for(let x=0;x<w;x++){
+  const u=clamp((x+.5)*nx/w-.5,0,nx-1);
+  cols[x]=Math.min(nx-2,Math.floor(u));fractions[x]=u-cols[x]
+ }
+ const mix=(q,a,b,f,g,j,k)=>q[a]*f+q[a+1]*g+q[b]*j+q[b+1]*k;
  for(let y=0;y<h;y++){let v=clamp((y+.5)*ny/h-.5,0,ny-1),j=Math.floor(v),j1=Math.min(ny-1,j+1),fy=v-j;
-  for(let x=0;x<w;x++){let [i,i1,fx]=xs[x],a=j*nx+i,b=j*nx+i1,c=j1*nx+i,d=j1*nx+i1;
-   const mix=q=>(q[a]*(1-fx)+q[b]*fx)*(1-fy)+(q[c]*(1-fx)+q[d]*fx)*fy;
-   let k=y*w+x,o=k*4,l=lum[k],p=mix(protect),confidence=mix(paperWeights),paper=Math.max(105,confidence>.18?mix(paperValues)/confidence:mix(B)),threshold=mix(N),r=data[o]-data[o+1],bl=data[o+2]-data[o+1];
+  for(let x=0;x<w;x++){const i=cols[x],fx=fractions[x],a=j*nx+i,b=j1*nx+i,
+         A=(1-fx)*(1-fy),B0=fx*(1-fy),C=(1-fx)*fy,D=fx*fy;
+   const k=y*w+x,o=k*4,l=lum[k],confidence=mix(paperWeights,a,b,A,B0,C,D);
+   if(confidence<=.18)continue;
+   let paper=mix(paperValues,a,b,A,B0,C,D)/confidence;
+   const threshold=mix(N,a,b,A,B0,C,D),r=data[o]-data[o+1],bl=data[o+2]-data[o+1];
+   if(l<paper-threshold&&l>=Math.min(low[a],low[a+1],low[b],low[b+1])-7){
+    const level=paper-threshold;
+    let hits=0,near=0;
+    for(let dy=-probe;dy<=probe;dy+=probe)for(let dx=-probe;dx<=probe;dx+=probe){
+     if(!dx&&!dy)continue;
+     const z=lum[clamp(y+dy,0,h-1)*w+clamp(x+dx,0,w-1)];
+     if(z<level&&Math.abs(z-l)<10){hits++;near+=z}
+    }
+    if(hits>=4)paper=Math.min(paper,near/hits)
+   }
+   let p=1-confidence;
    if(figures?.mask[Math.min(figures.h-1,Math.floor(y*figures.h/h))*figures.w+Math.min(figures.w-1,Math.floor(x*figures.w/w))])p=1;
    // Do not blend the original gray paper into the neighboring white margins.
    else if(confidence>.35&&l>=paper-6)p=0;
-   const chroma=Math.hypot(r-mix(cr),bl-mix(cb));p=Math.max(p,clamp((chroma-17)/22,0,1));
-   if(Math.max(data[o],data[o+1],data[o+2])-Math.min(data[o],data[o+1],data[o+2])>=55)p=1;
-   if(paper<115)p=1;
+   const dr=r-mix(cr,a,b,A,B0,C,D),db=bl-mix(cb,a,b,A,B0,C,D);
+   const neutral=Math.max(0,r,bl)-Math.min(0,r,bl);
+   if(paper<76||neutral>=55&&(!warm||Math.abs(r-pr)>17||Math.abs(bl-pb)>22))p=1;
+   else if(neutral>12)p=Math.max(p,clamp((Math.sqrt(dr*dr+db*db)-17)/22,0,1));
    const left=k-(x>0?1:0),right=k+(x<w-1?1:0),up=k-(y>0?w:0),down=k+(y<h-1?w:0);
-   const filtered=(8*l+lum[left]+lum[right]+lum[up]+lum[down])/12;
+   const filtered=clamp((8*l+lum[left]+lum[right]+lum[up]+lum[down])/12,l-3,l+3);
+   // Compare relative reflectance so the same mark in shade and in
+   // direct light retains comparable contrast. Avoid hard binarization.
    const deficit=Math.max(0,paper-filtered-threshold);
-   out[k]=clamp(255-deficit*(shadow?3.2:4),0,255);weight[k]=Math.round(255*(1-p));
+   const gain=shadow?clamp(760/paper,3.2,7):clamp(1000/paper,4.7,10);
+   out[k]=clamp(255-deficit*gain,0,255);weight[k]=Math.round(255*(1-p));
   }
  }
  for(let y=0;y<h;y++)for(let x=0;x<w;x++){let k=y*w+x,o=k*4,f=weight[k]/255;if(!f)continue;let l=out[k],avg=(out[k-(x>0?1:0)]+out[k+(x<w-1?1:0)]+out[k-(y>0?w:0)]+out[k+(y<h-1?w:0)])/4;let value=clamp(l+clamp((shadow?.12:.35)*(l-avg),-20,20),0,255);for(let z=0;z<3;z++)data[o+z]=Math.round(data[o+z]*(1-f)+value*f)}
@@ -649,7 +702,11 @@ function improve(data,w,h,kind='smart'){
  for(let i=0;i<data.length;i+=4){let g=.299*data[i]+.587*data[i+1]+.114*data[i+2],v=kind==='gray'?g:kind==='bw'?(g>155?255:0):clamp((g-128)*1.55+153,0,255);data[i]=data[i+1]=data[i+2]=v}
  return data
 }
-function a4Layout(w,h,max=2600){let long=Math.round(max),short=Math.round(long*210/297),ow=w>h?long:short,oh=w>h?short:long,k=Math.min(ow/w,oh/h);return {w:ow,h:oh,scale:k,drawW:w*k,drawH:h*k,x:(ow-w*k)/2,y:(oh-h*k)/2}}
+function a4Layout(w,h,max=2600,fill=false){
+ const long=Math.round(max),short=Math.round(long*210/297),ow=w>h?long:short,oh=w>h?short:long;
+ const k=Math.min(ow/w,oh/h),drawW=fill?ow:w*k,drawH=fill?oh:h*k;
+ return {w:ow,h:oh,scale:k,drawW,drawH,x:(ow-drawW)/2,y:(oh-drawH)/2}
+}
 function process(data,w,h,opts={}){
  const max=opts.max||2600,custom=opts.manualBoundary?manualBoundaryModel(opts.manualBoundary):null,manual=!!custom||Array.isArray(opts.corners)&&quadArea(opts.corners)>.01,model=opts.fullFrame?null:custom||(manual?{quad:opts.corners,curved:false}:detectRGBA(data,w,h)||textFrame(grayscale(data,w,h,480))),mapping=model&&mapFor(model);
  if(opts.manualBoundary&&!custom)throw Error('Проверь ручной контур');
@@ -660,7 +717,7 @@ function process(data,w,h,opts={}){
  let p=grayscale(pixels,width,height,600);
  // A sheet can be photographed sideways. Measure the baselines after
  // perspective correction; never override an explicit rotation or crop.
- const angle=manual||opts.rotation||model?.textOnly?null:textAngle(p.g,p.w,p.h);
+ const angle=manual||opts.rotation||opts.manualRotation||model?.textOnly?null:textAngle(p.g,p.w,p.h);
  if(angle!=null&&Math.abs(angle)>73){
   const turn=angle>0?((u,v)=>[1-v,u]):((u,v)=>[v,1-u]);
   const previousMap=sourceMap;sourceMap=(u,v)=>previousMap(...turn(u,v));pixels=resample(data,w,h,height,width,sourceMap);
@@ -673,7 +730,12 @@ function process(data,w,h,opts={}){
  }
  if(warp){status.textWarp=warp.flat?'flat':'corrected';if(!warp.flat){let valid=true;for(let x=0;x<=12;x++)for(let y=0;y<=30;y++){let u=x/12,v=y/31,a=v+warpOffset(warp,u,v),b=v+1/31+warpOffset(warp,u,v+1/31);if(a<-.0001||b>1.0001||b-a<.012)valid=false}if(valid)pixels=resample(data,w,h,width,height,(u,v)=>sourceMap(u,v+warpOffset(warp,u,v)));else status.textWarp='not-confirmed'}}}
  improve(pixels,width,height,opts.enhance||'smart');
- return {data:pixels,w:width,h:height,status,layout:a4Layout(width,height,max)}
+ // Fill the sheet without trimming text. Preserve aspect for receipts, full-frame
+ // overrides, incomplete contours and artwork. A close camera crop may lack edges.
+ const ratio=Math.min(width,height)/Math.max(width,height);
+ const page=status.edges&&!status.partial || opts.cameraPage&&!mapping&&ratio>=.63&&ratio<=.79;
+ status.fillA4=!!(opts.fillA4&&page&&ratio>=.50&&ratio<=.92&&!opts.fullFrame&&opts.enhance!=='original');
+ return {data:pixels,w:width,h:height,status,layout:a4Layout(width,height,max,status.fillA4)}
 }
 return{metricAspect,clipPolygon,visibleOutline,validPolygon,manualBoundaryModel,segmentSheet,partialSheet,textAngle,grayscale,detect,houghModel,detectRGBA,mapFor,outline,quadArea,homography,resample,estimateWarp,warpOffset,improve,a4Layout,process};
 });

@@ -1,0 +1,62 @@
+'use strict';
+// Run only on the disposable smoke-test emulator with an empty draft.
+(async()=>{
+ const check=(yes,label)=>{if(!yes)throw Error(label)};
+ const wait=async fn=>{
+  for(let n=0;n<500;n++){if(fn())return;await new Promise(r=>setTimeout(r,120))}
+  throw Error('queue timeout '+shots.map(s=>s.state).join(','))
+ };
+ await wait(()=>document.body.classList.contains('studio'));
+ check(!shots.length&&!appendSession,'already in use');
+ const page=newCanvas(960,1280),g=page.getContext('2d'),shade=g.createLinearGradient(0,0,960,0);
+ shade.addColorStop(0,'#9c978f');shade.addColorStop(1,'#e9e6df');
+ g.fillStyle=shade;g.fillRect(0,0,page.width,page.height);
+ g.fillStyle='#242424';g.font='27px sans-serif';
+ const lines=['Сканирование страниц книги и документов на телефоне.',
+  'Образец текста для проверки положения печатного листа.',
+  'Проверьте контраст и белый фон после нажатия на затвор.'];
+ for(let i=0;i<22;i++)g.fillText(lines[i%3],54,115+i*46,850);
+ // An asymmetric mark verifies the final pixels independently of the angle metadata.
+ g.fillStyle='#1155dd';g.fillRect(40,22,55,43);
+ const result=[];
+ for(const angle of [0,90,180,270]){
+  const card=drawScaled(page,1400,angle);
+  const s={};
+  const out=await autoOrientCanvas(card,s);
+  check(s.orientationStatus==='confirmed'&&s.autoRotation===(360-angle)%360,'OSD '+angle+' '+s.orientationStatus+' '+s.autoRotation);
+  check(out.width===960&&out.getContext('2d').getImageData(60,40,1,1).data[2]>200,'top '+angle);
+  result.push(angle);out.width=out.height=1
+ }
+ const frame=newCanvas(1160,1480),ctx=frame.getContext('2d');
+ ctx.fillStyle='#2a2a2a';ctx.fillRect(0,0,1160,1480);
+ ctx.drawImage(drawScaled(page,1400,180),100,100);
+ // Supply known pixels in place of the camera video, use the real shutter,
+ // immediate review, queue, storage, automatic boundaries and PDF code.
+ const video=$('cameraVideo');
+ frame.id='cameraVideo';frame.videoWidth=frame.width;frame.videoHeight=frame.height;
+ video.replaceWith(frame);
+ try{takePhoto()}finally{frame.replaceWith(video)}
+ check(capturePending===1,'capture did not start');
+ await $('cameraReview').onclick();
+ await wait(()=>shots.length&&shots[0].state==='done'&&!running.size);
+ const s=shots[0],p=s.pdfPage;
+ check(s.geometry.edges&&s.geometry.fillA4,'sheet '+JSON.stringify(s.geometry.quad));
+ check(s.orientationStatus==='confirmed'&&s.autoRotation===180,'upside down page '+s.autoRotation);
+ check(p.h>p.w&&Math.abs(p.w/p.h-210/297)<.001,'A4 ratio');
+ const thumb=new Image();thumb.src=s.thumb;await thumb.decode();
+ check(thumb.height===300&&thumb.width===212,'thumbnail');
+ const processed=await pageCanvas(s,regions(s)[0],true,800);
+ const pixels=processed.getContext('2d').getImageData(0,0,processed.width,processed.height).data;
+ let white=0,black=0,blue=0;
+ for(let y=0;y<800;y++)for(let x=0;x<processed.width;x++){
+  const i=(y*processed.width+x)*4;
+  if(pixels[i]>=246&&pixels[i+1]>=246&&pixels[i+2]>=246)white++;
+  if(pixels[i]<55)black++;
+  if(y<70&&x<100&&pixels[i+2]-pixels[i]>90)blue++
+ }
+ check(white>pixels.length*.17&&black>3000&&blue>80,'page '+[white,black,blue]);
+ const draft=await readDraft(true);
+ check((await draft.slice(0,512).text()).includes('/MediaBox [0 0 595.28 841.89]'),'PDF A4');
+ check(await dbGet('images',s.id),'missing original');
+ window.scanCheck='PASS OSD '+result.join('/')+' A4 '+p.w+'x'+p.h+' raw+thumbnail+PDF white/black/blue '+[white,black,blue]
+})().catch(e=>{window.scanCheck='FAIL '+String(e.message||e).slice(0,240)});

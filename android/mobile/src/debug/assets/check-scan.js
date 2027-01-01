@@ -37,6 +37,13 @@
  video.replaceWith(frame);
  cameraStream={getTracks:()=>[]};
  $('cameraDialog').showModal();renderMeta();
+ const preview=showScanPreview;
+ let early=false;
+ showScanPreview=(s,c)=>{
+  preview(s,c);
+  const frame=scanPreviews.get(s);
+  if(frame&&!s.pdfPage&&$('thumb4').getAttribute('src')===frame.thumb&&!meta().shots.length)early=true
+ };
  $('captureBtn').click();
  check(capturePending===1,'capture did not start');
  await wait(()=>shots.length&&shots[0].state==='done'&&!running.size);
@@ -61,8 +68,22 @@
  check(white>pixels.length*.17&&black>3000&&blue>80,'page '+[white,black,blue]);
  const draft=await readDraft(true);
  check((await draft.slice(0,512).text()).includes('/MediaBox [0 0 595.28 841.89]'),'PDF A4');
- check(await dbGet('images',s.id),'missing original');
+ check(early&&!scanPreviews.has(s),'live thumbnail');
+ check(!await dbGet('images',s.id)&&s.pdfOnly,'persisted camera original');
+ const restored=(await dbGet('meta','project')).shots[0];
+ check(restored.thumb===s.thumb&&!hasSource(restored)&&restored.rotation===0,'recover processed page');
+ check((await sourceForScan(restored)).size===p.size,'missing page after restart');
  check($('cameraDialog').open,'camera closed during processing');
  frame.replaceWith(video);$('cameraDialog').close();cameraStop();
- window.scanCheck='PASS OSD '+result.join('/')+' A4 '+p.w+'x'+p.h+' shutter-only raw+thumbnail+PDF white/black/blue '+[white,black,blue]
+ const saved=await commitArchive('ScanFlow.pdf'),pdf=await readSavedExport(saved.key);
+ check(pdf.size===draft.size&&!(await dbGet('images',s.id)),'changed PDF or saved photo');
+ await openSavedPDF(null,'ScanFlow.pdf',saved.key);
+ check(viewerState?.count===1&&!$('viewerAdd').disabled,'open viewer');
+ for(let i=0;i<3;i++)$('viewerZoomOut').click();
+ check(viewerState.zoom===.25&&$('viewerZoomOut').disabled,'min zoom');
+ for(let i=0;i<11;i++)$('viewerZoomIn').click();
+ check(viewerState.zoom===3&&$('viewerZoomIn').disabled,'max zoom');
+ $('viewerZoomReset').click();
+ check(viewerState.zoom===1,'reset zoom');
+ window.scanCheck='PASS OSD '+result.join('/')+' A4 '+p.w+'x'+p.h+' shutter-only RAM to PDF, live thumbnail, recovery, viewer 25–300%, white/black/blue '+[white,black,blue]
 })().catch(e=>{window.scanCheck='FAIL '+String(e.message||e).slice(0,240)});

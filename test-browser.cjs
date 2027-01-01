@@ -29,6 +29,13 @@ await old.close();console.log('PASS: upgrade 3.7.6 preserves PDF bytes and unfin
 
 await p.route('https://**',r=>r.abort());
 await p.goto('http://localhost:8040');await wait('document.body.classList.contains("studio")');
+assert.deepEqual(await p.locator('#actions4 button').evaluateAll(buttons=>buttons.map(b=>b.getAttribute('aria-label'))),
+ ['Файлы','Документы','Новая папка']);
+assert.equal(await p.locator('#sort4').count(),0);
+assert(await p.locator('#pdf4').evaluate(input=>{
+ const accept=input.accept.split(',').map(s=>s.trim());
+ return input.multiple&&accept.includes('application/pdf')&&accept.includes('image/*')
+}));
 for(const [width,height] of [[320,640],[360,760],[760,360],[768,1024],[1440,900]]){
  await p.setViewportSize({width,height});
  for(const dir of ['rtl','ltr']){
@@ -56,21 +63,46 @@ const snap=async()=>{await wait('cameraVideo.videoWidth && !captureBtn.disabled'
 p.once('dialog',d=>d.accept('Folder A'));
 await p.getByRole('button',{name:'Новая папка'}).click();
 await wait('folder==="Folder A"');
+await click('documents4');
+await wait('folder==="" && documents4.getAttribute("aria-pressed")==="true"');
+await p.locator('#folders4').getByRole('button',{name:'Folder A',exact:true}).click();
+await wait('folder==="Folder A" && documents4.getAttribute("aria-pressed")==="false"');
+console.log('PASS: single multiple-file picker, Documents shortcut, folder switching, no sort dropdown');
+// Observe the live preview synchronously. A transient JPEG may disappear
+// between browser frames on fast devices, before a polling assertion runs.
+const observePreview=()=>p.evaluate(()=>{
+ const render=showScanPreview;
+ window.previewBeforeCommit=false;
+ showScanPreview=function(s,source){
+  render(s,source);
+  const frame=scanPreviews.get(s);
+  if(s===shots.at(-1)&&s.state==='processing'&&!s.pdfPage&&cameraDialog.open&&
+     frame?.canvas.width>1&&frame.canvas.height>1&&frame.thumb.startsWith('data:image/')&&
+     thumb4.getAttribute('src')===frame.thumb)window.previewBeforeCommit=true
+ };
+ window.restorePreview=()=>{showScanPreview=render;delete window.restorePreview}
+});
 const waitForAutoScan=async n=>{
  await wait("shots.length==="+n+" && shots.every(s=>s.state==='done'||s.state==='error') && !running.size");
  const status=await ev("shots.map(s=>[s.state,s.error,!!s.pdfPage,!!s.pdfDirty,s.orientationStatus])");
  assert(status.every(([state,,ready,dirty])=>state==='done'&&ready&&!dirty),JSON.stringify(status));
+ assert(await p.evaluate(()=>{window.restorePreview();return window.previewBeforeCommit}),
+  'Corrected thumbnail should appear in camera before the PDF page is committed');
  assert(await p.evaluate(async()=>{
-  const s=shots.at(-1);
+  const s=shots.at(-1),draft=await readDraft(true),index=await dbGet('meta','draft');
   return cameraDialog.open && !captureBtn.disabled && thumb4.getAttribute('src')===s.thumb &&
-   (await readDraft(true)).size>0 && (await Promise.all(shots.map(async shot=>
-    shot.filter==='smart' && !!await dbGet('images',shot.id) &&
-    !!await dbGet('images',processedKey(shot,regions(shot)[0]))))).every(Boolean)
+   (await draft.slice(0,5).text())==='%PDF-' && index.parts.length===shots.length &&
+   (await Promise.all(shots.map(async (shot,i)=>{
+    const key=processedKey(shot,regions(shot)[0]);
+    return shot.filter==='smart' && shot.pdfOnly===true && !scanPreviews.has(shot) &&
+     !await dbGet('images',shot.id) && index.parts[i].key===key &&
+     (await dbGet('images',key))?.size===shot.pdfPage.size
+   }))).every(Boolean)
  }));
- console.log('PASS: shutter only, camera still open, draft, thumbnails and originals for',n,'pages')
+ console.log('PASS: shutter only, live preview before commit, PDF draft with no persisted original for',n,'pages')
 };
-await click('cameraBtn');await snap();await waitForAutoScan(1);
-await click('cameraDone');await p.getByRole('button',{name:'PDF',exact:true}).click();await click('documentNameSave');await wait('!busy&&!shots.length');
+await click('cameraBtn');await observePreview();await snap();await waitForAutoScan(1);
+await click('cameraDone');await click('documentNameSave');await wait('!busy&&!shots.length');
 const key=await ev('(async()=> (await localExportKeys())[0])()');assert.ok(key);console.log(key);
 assert.equal(await p.evaluate(async k=>(await dbGet('meta','file:'+k)).folder,key),'Folder A');
 await p.fill('#search4','missing-name');await p.getByRole('button',{name:'Сбросить поиск'}).click();
@@ -84,15 +116,66 @@ await snap();await click('closeCamera');await ev("switchTab('files')");await cli
 const counts=await ev('(async()=>Promise.all((await localExportKeys()).map(async k=>[k,(await dbGet("images",k)).index.parts.length])))()');console.log(counts);assert.equal(counts.length,2);assert.equal(new Map(counts).get(key),2);assert.equal(counts.find(([k])=>k!==key)[1],1);await click('closeCamera');
 await ev('openSavedPDF(null,exportName('+JSON.stringify(key)+'),'+JSON.stringify(key)+')');
 await wait('viewerState?.count===2');
+assert.equal(await p.locator('#viewerPrev,#viewerNext,#viewerPage,#viewerTotal,.viewer-nav').count(),0);
+assert(await p.locator('#viewerAdd').isVisible());
+for(const [width,height] of [[320,640],[844,390],[360,760]]){
+ await p.setViewportSize({width,height});
+ for(const dir of ['rtl','ltr']){
+  await p.evaluate(d=>document.dir=d,dir);
+  assert(await ev(`(()=>{
+   const bar=document.getElementById('viewerBar'),body=document.getElementById('firstPageBody');
+   const rect=bar.getBoundingClientRect();
+   return body.clientHeight>80&&bar.scrollWidth<=bar.clientWidth+1&&
+    [...bar.querySelectorAll('button')].every(b=>{
+     const r=b.getBoundingClientRect();
+     return r.width>0&&r.height>0&&r.left>=rect.left-1&&r.right<=rect.right+1
+    })
+  })()`),'viewer controls overflow '+width+' '+dir);
+ }
+}
+for(let i=0;i<3;i++)await click('viewerZoomOut');
+assert.equal(await ev('viewerState.zoom'),.25);
+assert(await p.locator('#viewerZoomOut').isDisabled());
+assert.equal(await p.locator('#viewerZoomReset').textContent(),'25%');
+await click('viewerZoomReset');
+assert.equal(await ev('viewerState.zoom'),1);
+for(let i=0;i<8;i++)await click('viewerZoomIn');
+assert.equal(await ev('viewerState.zoom'),3);
+assert(await p.locator('#viewerZoomIn').isDisabled());
+assert.equal(await p.locator('#viewerZoomReset').textContent(),'300%');
+await click('viewerZoomReset');
+await click('viewerMore');
+const moreSheet=p.locator('dialog.sheet4[open]');
+assert.deepEqual(await moreSheet.locator('button').evaluateAll(buttons=>buttons.map(b=>b.getAttribute('aria-label')).filter(n=>n!=='Закрыть')),
+ ['Переименовать','Поделиться']);
+await moreSheet.getByRole('button',{name:'Закрыть',exact:true}).click();
 await ev('editViewerPage(1)');assert.equal(await ev('viewerState.page'),1);
 await ev('editViewerPage("rotate")');assert.equal(await ev('viewerState.rotation(1)'),90);
+let promptText='';
+p.once('dialog',d=>{promptText=d.message();return d.dismiss()});
+await click('viewerAdd');assert.match(promptText,/Продолжить сканирование/);
+assert(await ev('firstPageDialog.open && !appendSession && !cameraDialog.open && !!viewerState.undo'));
+const selectThumb=async page=>{
+ await click('viewerPages');
+ const cards=p.locator('dialog[open] .thumbs4 button');
+ assert.equal(await cards.count(),2);
+ const thumb=cards.nth(page).locator('canvas');
+ await thumb.waitFor({state:'visible'});
+ const ratio=await thumb.evaluate(c=>c.width/c.height);
+ await cards.nth(page).click();
+ await wait("viewerState.page==="+page+" && firstPageBody.querySelector('canvas')");
+ const shown=await p.locator('#firstPageBody canvas').evaluate(c=>c.width/c.height);
+ assert(Math.abs(ratio/shown-1)<.04,'thumbnail must match displayed rotation')
+};
+await selectThumb(0);await selectThumb(1);
+console.log('PASS: responsive viewer, 25–300% zoom, rotated thumbnails, direct append cancellation and compact More menu');
 p.once('dialog',d=>d.accept());await ev('editViewerPage("delete")');assert.equal(await ev('viewerState.count'),1);
 await ev('editViewerPage("undo")');assert.equal(await ev('viewerState.count'),2);
 await ev('firstPageDialog.close()');await wait('!viewerState');
 await ev('openSavedPDF(null,exportName('+JSON.stringify(key)+'),'+JSON.stringify(key)+')');
 assert(await ev('!viewerState.undo && viewerState.rotation(1)===90'));
 await ev('firstPageDialog.close()');await wait('!viewerState');
-await click('cameraBtn');await click('book4');await wait('cameraVideo.videoWidth && !captureBtn.disabled');await click('captureBtn');
+await click('cameraBtn');await click('book4');await wait('cameraVideo.videoWidth && !captureBtn.disabled');await observePreview();await click('captureBtn');
 await wait('shots.length===2&&!capturePending');assert.equal(await ev('exposureCount()'),1);
 await waitForAutoScan(2);
 await click('cameraReview');await wait('!running.size && !cameraDialog.open');

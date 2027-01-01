@@ -68,17 +68,14 @@
 #firstPageDialog[open]{display:flex;flex-direction:column}
 #firstPageDialog form{flex:none}
 .viewer-bar{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;padding:8px 10px;background:white;border-top:1px solid var(--line);flex:none}
-.viewer-bar[hidden]{display:none}.viewer-nav,.viewer-zoom{display:flex;align-items:center;gap:6px}.viewer-bar .btn{min-width:40px;min-height:40px;padding:5px 10px}
-.viewer-page-label{display:flex;align-items:center;gap:4px;font-size:14px;white-space:nowrap}.viewer-page-label input{width:4em;padding:7px 3px;border:1px solid var(--line);border-radius:6px;text-align:center}
+.viewer-bar[hidden]{display:none}.viewer-zoom{display:flex;align-items:center;gap:5px;flex-wrap:wrap;justify-content:center}.viewer-bar .btn{min-width:40px;min-height:40px;padding:5px 10px}
 #viewerMessage:not(:empty){padding:8px 12px;color:var(--muted);flex:none}
-#firstPageBody{flex:1;min-height:0;min-width:0;display:block;overflow:auto;overscroll-behavior:contain;padding:12px;touch-action:pan-x pan-y}
-#firstPageBody canvas{display:block;max-width:none;max-height:none;margin:0 auto;object-fit:contain}
+#firstPageBody{flex:1;min-height:0;min-width:0;display:flex;align-items:flex-start;overflow:auto;overscroll-behavior:contain;padding:12px;touch-action:pan-x pan-y}
+#firstPageBody canvas{display:block;flex:none;max-width:none;max-height:none;margin:auto;object-fit:contain}
 #firstPageBody canvas:not([style]){max-width:100%;max-height:70dvh;height:auto}
 @media(max-width:770px){#firstPageDialog{width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;margin:0;border-radius:0}.viewer-bar{justify-content:center}}
 
-#viewerRotate{white-space:nowrap;font-weight:650}.viewer-zoom{flex-wrap:wrap}
-
-#viewerDelete,#viewerUndo{white-space:nowrap}.viewer-bar .viewer-zoom{flex:1;justify-content:flex-end;flex-wrap:wrap}@media(max-width:770px){.viewer-bar .viewer-zoom{justify-content:center}}
+.viewer-zoom svg{width:19px;height:19px;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;fill:none;flex:none}
 
 /* Public beta: keep the existing visual identity, fit version and viewer controls on narrow screens. */
 .header .brand>span:last-child{min-width:0}.version{white-space:nowrap;display:inline-block;line-height:1.25}.header .brand-icon{flex:none}.viewer-bar .btn{min-height:44px}.nav-count{display:none}.help-content a{color:var(--teal-dark);text-underline-offset:3px}
@@ -116,6 +113,8 @@
 .studio #actions4 button{flex-direction:column;color:var(--teal);background:var(--mint);border:0;padding:12px 2px;font-size:clamp(12px,3.1vw,15px)}
 .line4,#folders4{display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:space-between}
 #folders4{justify-content:flex-start}
+#folders4[hidden]{display:none}
+.studio #actions4 #documents4[aria-pressed="true"]{box-shadow:inset 0 0 0 1px var(--teal)}
 .studio #folders4 button{border-radius:25px}
 .studio #savedFiles{margin-top:15px;gap:9px;color:var(--muted);text-align:start}
 .doc4{display:flex;align-items:center;gap:12px;padding:10px;background:var(--paper);border:1px solid var(--line);border-radius:16px;min-width:0}
@@ -141,14 +140,26 @@
 .studio #captureView{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.6fr);gap:14px}
 .editor4{grid-column:1/-1}
 .studio .workspace>*{min-width:0}
-.studio .photo-actions,.studio .viewer-bar,.studio .viewer-zoom,.studio .viewer-nav{flex-wrap:wrap;max-width:100%;min-width:0}
+.studio .photo-actions,.studio .viewer-bar,.studio .viewer-zoom{flex-wrap:wrap;max-width:100%;min-width:0}
 .studio #firstPageDialog[open],.studio #cameraDialog[open]{inset:0;margin:0;width:100%;max-width:100%;height:100dvh;max-height:100dvh;border:0;border-radius:0;padding:0;display:flex;flex-direction:column}
-.studio #firstPageDialog #viewerBar:not([hidden]){display:flex;gap:5px;justify-content:center;overflow:auto;max-height:40dvh;flex:none}
-.studio #firstPageDialog .btn,.viewerTools4 .action{padding:6px 9px;min-height:36px;font-size:13px}
+.studio #firstPageDialog #viewerBar:not([hidden]){display:flex;gap:5px;justify-content:center;align-items:center;overflow:auto;max-height:40dvh;flex:none}
+.studio #firstPageDialog .btn,.studio #firstPageDialog .viewerTools4 .action{padding:6px 9px;min-height:40px;font-size:13px}
+.studio #viewerBar .viewer-zoom button{min-width:40px;gap:5px}
+.studio #firstPageDialog #viewerZoomReset{min-width:58px;font-variant-numeric:tabular-nums}
+.studio #firstPageDialog :is(#viewerZoomIn,#viewerZoomOut){font-size:20px;line-height:1}
+.studio #firstPageDialog .viewerTools4 #viewerAdd{background:var(--mint);color:var(--teal)}
+.studio #firstPageDialog .viewerTools4{gap:5px;min-width:0;max-width:100%;justify-content:center}
+@media(max-width:470px){
+ .studio #viewerBar .viewer-zoom span{display:none}
+ .studio #firstPageDialog .viewerTools4{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%;align-items:stretch}
+ .studio #firstPageDialog .viewerTools4 .action{padding:5px 3px;font-size:clamp(12px,3.55vw,13px)}
+}
 .studio #firstPageTitle{overflow-wrap:anywhere;white-space:normal;max-height:15dvh;overflow:auto}
 .studio #firstPageBody{flex:1;min-height:0}
-.thumbs4{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
-.thumbs4 button{flex-direction:column}
+.thumbs4{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;min-width:0}
+.thumbs4 button{flex-direction:column;height:clamp(98px,34vw,155px)}
+.studio .thumbs4 button[aria-current]{border-color:var(--teal);color:var(--teal);background:var(--mint)}
+.studio .thumbs4 canvas{min-height:0;flex:1;max-height:100%;object-fit:contain}
 .studio #cameraDialog,.studio #cameraDialog .dialog-head,.studio #cameraDialog .camera-controls,.studio #cameraDialog .action:not(.active4){background:#101a18;color:white}
 .studio #cameraDialog .dialog-head{display:flex;align-items:center;padding:4px 8px;justify-content:space-between;gap:2px;flex:none;flex-wrap:wrap}
 .studio #cameraTitle{order:9;flex:0 0 100%;margin:0;color:white;font-size:13px;text-align:center;white-space:normal;overflow-wrap:anywhere;max-height:12dvh;overflow:auto}
@@ -206,7 +217,6 @@
 .studio .sheet4 .nav-symbol{display:none}
 .studio .sheet4 .action{max-width:100%}
 .studio .header #storageBtn{margin:0}
-.studio #firstPageDialog .viewerTools4{flex-wrap:wrap;justify-content:center}
 .studio .panel-header .pill,.studio .corner-hint,.studio .photo-meta span{color:var(--muted);background:var(--bg)}
 
 .studio .empty4{grid-column:1/-1;display:grid;justify-items:center;gap:8px;padding:clamp(24px,11vh,110px) 8px 24px;text-align:center;font-size:14px}

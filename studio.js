@@ -7,6 +7,7 @@ const paths={
  share:'M8 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0M22 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0M22 19a3 3 0 1 1-6 0 3 3 0 1 1 6 0M7.7 10.65l8.6-4.3M7.7 13.35l8.6 4.3',
  help:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M9 9a3 3 0 1 1 4 3q-1 0-1 2m0 3v.2',
  file:'M5 3h9l5 5v13H5ZM14 3v6h5M9 15h6m-3-3v6',
+ documents:'M8 3h12v15H8ZM4 7v14h12M11 8h6m-6 4h6',
  image:'M3 4h18v16H3ZM3 16l6-6 5 6 3-3 4 4M17 8h.1',
  folder:'M2 6V4h8l2 3h10v13H2ZM9 14h6m-3-3v6',
  more:'M5 12h.4m6.4 0h.4m6.4 0h.4', grid:'M3 3h7v7H3ZM14 3h7v7h-7ZM3 14h7v7H3ZM14 14h7v7h-7Z',
@@ -65,17 +66,17 @@ function emptyLibrary(root){
  root.replaceChildren(box)
 }
 async function libraryKeys(keys,generation){
- const q=$('search4').value.trim().toLowerCase(),sort=$('sort4').value;
+ const q=$('search4').value.trim().toLowerCase();
  const entries=await Promise.all(keys.map(async k=>[k,await dbGet('meta','file:'+k)||{}]));
  if(generation!==fileRenderId)return [];
  libraryMeta=new Map(entries);
  return keys.filter(k=>!k.endsWith('.scanflow')&&exportName(k).toLowerCase().includes(q)&&(q||(libraryMeta.get(k).folder||'')===folder))
- .sort((a,b)=>sort==='name'?exportName(a).localeCompare(exportName(b),undefined,{numeric:true}):
- (libraryMeta.get(b)[sort]||libraryMeta.get(b).saved||0)-(libraryMeta.get(a)[sort]||libraryMeta.get(a).saved||0))
+ .sort((a,b)=>(libraryMeta.get(b).saved||0)-(libraryMeta.get(a).saved||0))
 }
-async function continuePDF(key){
+async function continuePDF(key,onConfirmed){
  if(!confirm('Продолжить сканирование в «'+exportName(key)+'»?'))return;
  if(shots.length)return toast('Сначала заверши текущий черновик.',true);
+ onConfirmed?.();
  await releaseEmptyAppend();resetOptions();await beginAppend(key)
 }
 function libraryRow({key,name,blob,row,cover,label,title,info,root,open}){
@@ -190,7 +191,13 @@ async function runSelection(remove){
  }finally{progress.close();batchWorking=false;selectionBar()}
 }
 function folderBar(){
- $('folders4').replaceChildren(...['',...folders].map(f=>{let b=act(f||'Документы',()=>{openFolder(f);renderFiles()});b.classList.toggle('active4',f===folder);return b}))
+ const root=$('documents4'),bar=$('folders4');
+ root.setAttribute('aria-pressed',String(!folder));
+ bar.hidden=!folders.length;
+ bar.replaceChildren(...folders.map(f=>{
+  const b=act(f,()=>{openFolder(f);renderFiles()});
+  b.classList.toggle('active4',f===folder);b.setAttribute('aria-pressed',String(f===folder));return b
+ }))
 }
 const filters4={smart:'Авто',original:'Оригинал',color:'Цветной документ',shadow:'Без теней',bw:'Чёрно-белый',gray:'Оттенки серого'};
 let options4={};
@@ -203,9 +210,9 @@ function studioMeta(){
  $('cameraCount').textContent=shots.length;
  const last=shots.at(-1);$('cameraReview').hidden=!last;$('undo4').disabled=!last||!!capturePending||busy||last.state==='processing'||!!(last.spread&&shots.some(s=>s.spread?.group===last.spread.group&&running.has(s.id)));
  if(!last)$('thumb4').removeAttribute('src');
- if(last&&$('thumb4').getAttribute('src')!==last.thumb)$('thumb4').src=last.thumb;
+ if(last&&$('thumb4').getAttribute('src')!==scanThumb(last))$('thumb4').src=scanThumb(last);
  $('book4').classList.toggle('active4',!!options4.book);$('page4').classList.toggle('active4',!options4.book);
- $('fold4').hidden=!getShot()?.spread;$('pageFilter4').hidden=!shots.length;
+ $('fold4').hidden=!getShot()?.spread||!hasSource(getShot());$('pageFilter4').hidden=!shots.length;
  $('cameraBtn').disabled=busy||!!capturePending||adding;
  $('cameraTitle').hidden=!appendSession;
 }
@@ -255,6 +262,7 @@ async function storeSpread(shot,f,c,opt){
   return {...shot,id:i?uid():shot.id,spread:{group,side,...fold},thumb:cropCanvas(c,{...part,y:0,h:1}).toDataURL('image/jpeg',.75)}
  });
  shots.push(...pair);
+ if(shot.pdfOnly)return pair;
  try{
   await new Promise((resolve,reject)=>{
    const tx=db.transaction(['images','meta'],'readwrite');
@@ -266,14 +274,14 @@ async function storeSpread(shot,f,c,opt){
  return pair
 }
 async function spreadCanvas(s,max){
- const im=await loadImage(await dbGet('images',s.id)),{side,split}=s.spread;
+ const im=await loadImage(await sourceForScan(s)),{side,split}=s.spread;
  const mid=Math.round(im.width*split),x=side==='left'?0:mid,w=side==='left'?mid:im.width-mid,k=Math.min(1,max/Math.max(w,im.height));
  const c=newCanvas(w*k,im.height*k);c.getContext('2d').drawImage(im,x,0,w,im.height,0,0,c.width,c.height);im.close?.();
  return s.rotation?drawScaled(c,max,s.rotation):c
 }
 async function reviewFold(s=shots.find(p=>p.spread?.uncertain)||getShot()){
- if(!s?.spread||cornerEdit)return;
- const pair=shots.filter(p=>p.spread?.group===s.spread.group),c=drawScaled(await loadImage(await dbGet('images',s.id)),1000);
+ if(!s?.spread||cornerEdit||!hasSource(s))return;
+ const pair=shots.filter(p=>p.spread?.group===s.spread.group),c=drawScaled(await loadImage(await sourceForScan(s)),1000);
  const d=sheet('Сгиб книги'),range=el4('input'),preview=newCanvas(c.width,c.height);
  range.type='range';range.min=10;range.max=90;range.step=.1;range.value=s.spread.split*100;range.setAttribute('aria-label','Положение сгиба');
  range.oninput=()=>{const g=preview.getContext('2d');g.drawImage(c,0,0);g.fillStyle='white';g.fillRect(c.width*range.value/100-2,0,4,c.height);g.fillStyle='#333';g.fillRect(c.width*range.value/100,0,1,c.height)};
@@ -281,19 +289,20 @@ async function reviewFold(s=shots.find(p=>p.spread?.uncertain)||getShot()){
   if(busy||pair.some(p=>running.has(p.id)))return alert('Дождись обработки страниц');
   if(s.spread.split!==range.value/100&&pair.some(p=>p.corners||p.manualBoundary)&&!confirm('Сбросить ручные границы этих страниц при изменении сгиба?'))return;
   const next=range.value/100;
-  const thumbs=await Promise.all(pair.map(async p=>(await spreadCanvas({...p,spread:{...p.spread,split:next}},300)).toDataURL('image/jpeg',.75)));
+  const thumbs=s.pdfOnly?null:await Promise.all(pair.map(async p=>(await spreadCanvas({...p,spread:{...p.spread,split:next}},300)).toDataURL('image/jpeg',.75)));
   if(pair.some(p=>running.has(p.id)))return alert('Дождись обработки страниц');
   for(const [i,p] of pair.entries()){
    const changed=p.spread.split!==next;p.spread.split=next;p.spread.uncertain=false;
    if(!changed)continue;
    delete p.manualBoundary;delete p.corners;delete p.savedCorners;delete p.savedBoundary;
-   p.thumb=thumbs[i];invalidate(p)
+   if(thumbs)p.thumb=thumbs[i];invalidate(p)
   }
   await saveCheckpoint();renderAll();d.close()
  }))
 }
 const formats4={pdf:'PDF',docx:'Microsoft Word',docs:'Google Docs',jpg:'JPG',png:'PNG'};
-function chooseFormat(){
+function chooseFormat(fromCamera=false){
+ if(fromCamera===true)return exportFormat('pdf',true);
  if(shots.some(s=>s.spread?.uncertain))return reviewFold();
  menu('Сохранить',Object.entries(formats4).filter(([k])=>!appendSession||k==='pdf').map(([k,n])=>[n,async()=>{
   docsRequested=k==='docs';
@@ -344,10 +353,16 @@ function savedExport(key,blob){
   }finally{await w?.terminate();finishBusy()}
  }]))
 }
-function enhanceMenu(key,file){
- const title=file?'Создать копию PDF из изображений страниц? Текстовый слой и ссылки не сохранятся.':'Улучшить копию';
- menu(title,Object.entries(filters4).filter(([id])=>id!=='original')
-  .map(([id,label])=>[label,()=>enhanceCopy(key,file,id)]))
+function importChoice(title,items){
+ return new Promise(resolve=>{
+  const d=menu(title,items.map(([value,label])=>[label,()=>resolve(value)]));
+  d.addEventListener('close',()=>resolve(null),{once:true})
+ })
+}
+async function enhanceMenu(key,file){
+ const title=file?'Создать копию «'+file.name+'» из изображений страниц? Текстовый слой и ссылки не сохранятся.':'Улучшить копию';
+ const filter=await importChoice(title,Object.entries(filters4).filter(([id])=>id!=='original'));
+ if(filter)await enhanceCopy(key,file,filter)
 }
 async function externalPages(file,max){
  const root=new URL('./pdfjs/',document.baseURI).href;
@@ -425,56 +440,116 @@ async function enhanceCopy(key,file,filter){
   progress.close();batchWorking=false;selectionBar();await src?.dispose?.()
  }
 }
-async function importPDF(f){
+const imageFile4=f=>f.type.startsWith('image/')||/\.(jpe?g|png|webp|gif|bmp|avif|heic|heif|tiff?)$/i.test(f.name);
+async function importFiles4(files){
+ if(!files.length)return;
+ if(busy||batchWorking||adding||capturePending||cameraFinishing||updating)throw Error('Дождись завершения текущей операции');
+ if(files.some(f=>/\.scanflow$/i.test(f.name))){
+  if(files.length!==1)throw Error('Выбери одну резервную копию отдельно от документов');
+  return restore(files[0])
+ }
+ if(files.some(f=>!imageFile4(f)&&f.type!=='application/pdf'&&!/\.pdf$/i.test(f.name)))throw Error('Выбери PDF или изображения');
+ // A file import must never append to a saved PDF or an unfinished draft.
+ if(files.every(imageFile4)&&!shots.length&&!appendSession){
+  const choice=await importChoice('Импорт фото · '+files.length,[
+   ['document','Создать документ'],['library',files.length>1?'Сохранить отдельными файлами':'Сохранить в библиотеку']
+  ]);
+  if(!choice)return;
+  if(choice==='document'){
+   if(shots.length||appendSession)throw Error('Сначала заверши текущий черновик');
+   resetOptions();return addFiles(files,false,captureOptions())
+  }
+ }
+ const target=folder;
+ let saved=null;
+ try{
+  for(const f of files){
+   const name=await importPDF(f,target);
+   if(name)saved=name
+  }
+ }finally{if(saved){await revealSaved(saved);await renderFiles()}}
+}
+async function importPDF(f,target=folder){
  if(!f||busy||batchWorking)return;
- if(/\.scanflow$/i.test(f.name))return restore(f);
- const image=f.type.startsWith('image/'),target=folder;
+ const image=imageFile4(f);
  let n=1,name=safeName(f.name);
  if(image){
   const im=await loadImage(f);im.close?.();
-  name=safeName(f.name.replace(/\.[^.]+$/,'')).slice(0,88)+'.'+f.type.slice(6).replace('jpeg','jpg').replace(/[^a-z0-9]/gi,'')
+  const ext=(f.type.startsWith('image/')?f.type.slice(6):f.name.split('.').pop()).replace('jpeg','jpg').replace(/[^a-z0-9]/gi,'');
+  name=safeName(f.name.replace(/\.[^.]+$/,'')).slice(0,88)+'.'+ext
  }else{
   if(!/\.pdf$/i.test(name))name=name.slice(0,94)+'.pdf';
   try{n=(await legacyArchive(f,exportKey(uid(),name))).images.length}catch{return enhanceMenu(null,f)}
  }
- const saved=await addLibraryCopy(name,f,n,target);
- await revealSaved(saved);await renderFiles()
+ return addLibraryCopy(name,f,n,target)
 }
 function viewerTools(){
  const bar=el4('div',null,'line4 viewerTools4');
  $('viewerBar').append(bar);
- bar.append(act('Страницы',async()=>{
-  const s=viewerState;if(!s)return;
-  const d=sheet('Страницы'),items=el4('div',null,'thumbs4');d.append(items);
-  for(let i=0;i<s.count&&d.open;i++){
-   const b=act(String(i+1),()=>{d.close();viewerPage(i)});items.append(b);
-   const c=await coverCanvas(await s.read(i),120,s.rotation(i));b.prepend(c)
-  }
- }),act('Переместить',()=>{
-  const s=viewerState;if(!s)return;const n=Number(prompt('Новая позиция (1–'+s.count+')',s.page+1));
-  if(Number.isInteger(n)&&n>0&&n<=s.count&&n!==s.page+1)return editViewerPage(n-1)
- }),act('Ещё',async()=>{
+ const pages=act('Страницы',()=>{
   const s=viewerState;if(!s||s.saving)return;
-  const blob=await dbGet('images',s.key),name=exportName(s.key);
-  menu(name,[['Добавить страницы',()=>{$('firstPageDialog').close();return continuePDF(s.key)}],['Переименовать',()=>{$('firstPageDialog').close();return renameSavedExport(s.key)}],['Экспорт',()=>savedExport(s.key,blob)],['Поделиться',()=>shareSaved(s.key,name)]])
- }))
+  const d=sheet('Страницы'),items=el4('div',null,'thumbs4');d.append(items);
+  // Every page is selectable immediately. Decode only nearby thumbnails,
+  // one at a time to bound the peak memory needed for large scans.
+  let tail=Promise.resolve();
+  function preview(b){
+   tail=tail.then(async()=>{
+    if(!d.open||s!==viewerState)return;
+    const i=Number(b.dataset.page);
+    const c=await coverCanvas(await s.read(i),160,s.rotation(i));
+    if(!d.open||s!==viewerState){c.width=c.height=1;return}
+    b.prepend(c)
+   }).catch(()=>{b.title='Миниатюра недоступна'})
+  }
+  const observer=typeof IntersectionObserver==='function'?new IntersectionObserver(entries=>{
+   for(const e of entries)if(e.isIntersecting){observer.unobserve(e.target);preview(e.target)}
+  },{root:d,rootMargin:'160px 0px'}):null;
+  d.addEventListener('close',()=>{
+   observer?.disconnect();
+   for(const c of items.querySelectorAll('canvas'))c.width=c.height=1
+  },{once:true});
+  for(let i=0;i<s.count;i++){
+   const b=act(String(i+1),()=>{d.close();if(s===viewerState)viewerPage(i)});
+   b.dataset.page=String(i);items.append(b);
+   if(i===s.page)b.setAttribute('aria-current','page');
+   if(observer)observer.observe(b);else preview(b)
+  }
+  const current=items.children[s.page];
+  current?.scrollIntoView({block:'nearest'});current?.focus({preventScroll:true})
+ });
+ const move=act('Переместить',()=>{
+  const s=viewerState;if(!s||s.saving)return;const n=Number(prompt('Новая позиция (1–'+s.count+')',s.page+1));
+  if(Number.isInteger(n)&&n>0&&n<=s.count&&n!==s.page+1)return editViewerPage(n-1)
+ });
+ const add=act('Добавить/продолжить',()=>{
+  const s=viewerState;if(!s||s.saving)return;
+  if(shots.length){$('viewerMessage').textContent='Сначала заверши текущий черновик.';return}
+  return continuePDF(s.key,()=>$('firstPageDialog').close())
+ });
+ const more=act('Ещё',()=>{
+  const s=viewerState;if(!s||s.saving)return;
+  const name=exportName(s.key);
+  menu(name,[['Переименовать',()=>{$('firstPageDialog').close();return renameSavedExport(s.key)}],['Поделиться',()=>shareSaved(s.key,name)]])
+ });
+ pages.id='viewerPages';move.id='viewerMove';add.id='viewerAdd';more.id='viewerMore';
+ bar.append(pages,add,move,more)
 }
 const help4=[
- ['Быстрый старт','Нажми камеру, сделай снимки и нажми «Готово». Выбери PDF, проверь имя и сохрани. Документы находятся в памяти этого браузера.'],
- ['Сканирование документов','Сразу после съёмки приложение сохраняет оригинал и автоматически обрабатывает страницу. Снимай дальше, пока обновляется миниатюра. «Готово» открывает сохранение документа. Нажми на неё для проверки. Найденный лист заполняет A4. Для неполного контура или узкого чека сохраняются пропорции. Если текста мало, проверь поворот вручную.'],
- ['Сканирование книг','Выбери «Книга». Помести сгиб вертикально ближе к центру. Обе страницы обрабатываются автоматически. Выбери порядок чтения в настройках камеры. Проверь сгиб в редакторе. При неуверенном распознавании подтверди разделение перед экспортом.'],
+ ['Быстрый старт','Нажми камеру, сделай снимки и нажми «Готово». Проверь имя PDF и сохрани. «Документы» возвращает в корень библиотеки. «Файлы» принимает PDF и изображения.'],
+ ['Сканирование документов','Камера автоматически улучшает каждый кадр и добавляет страницу в PDF. Отдельные фотографии не сохраняются. Снимай дальше, пока обновляется миниатюра. Нажми на миниатюру для проверки. Найденный лист заполняет A4. Для неполного контура или узкого чека сохраняются пропорции. Если текста мало, проверь поворот вручную.'],
+ ['Сканирование книг','Выбери «Книга». Помести сгиб вертикально ближе к центру. Обе страницы обрабатываются автоматически. Выбери порядок чтения в настройках камеры. Проверяй сгиб сразу. Для последних кадров текущего сеанса можно изменить разделение в редакторе.'],
  ['Коррекция изображений','Отметь один PDF или фото и нажми «Улучшить». Выбери фильтр для всех страниц. Копия появится рядом с оригиналом. Для внешнего фото выбери «Файлы». Камера применяет «Авто» по умолчанию. Выбранный фильтр действует на следующие снимки. Для отдельной страницы открой миниатюру и выбери «Фильтр». Для фотографий попробуй «Оригинал».'],
- ['Ручное редактирование границ','Открой страницу черновика, нажми «Границы». Перемести углы и точки вдоль краёв, затем нажми «Применить». У края кадра ставь точки на видимую границу. «Весь кадр» отключает обрезку.'],
- ['Просмотр и редактирование PDF','Открой PDF. Листай свайпом при обычном масштабе или введи номер. «Переместить» меняет позицию. Поворот, перемещение и удаление сохраняются сразу. Отменить последнее изменение можно до закрытия.'],
- ['Продолжение документа','Дважды нажми имя PDF или открой меню документа. Подтверди продолжение. После сохранения следующая съёмка начнётся отдельно. Удерживай имя две секунды для переименования.'],
- ['Экспорт','PDF сохраняет изображения. JPG и PNG можно получить архивом. Word и Google Docs требуют OCR. При отсутствии авторизации Google открой экспортированный DOCX вручную в Google Docs. Проверь текст.'],
+ ['Ручное редактирование границ','Открой страницу черновика, нажми «Границы». Перемести углы и точки вдоль краёв, затем нажми «Применить». У края кадра ставь точки на видимую границу. «Весь кадр» отключает обрезку. После перезапуска редактируется уже обработанная страница.'],
+ ['Просмотр и редактирование PDF','Открой PDF. Листай свайпом при масштабе до 100% или нажми «Страницы» и выбери миниатюру. Масштаб от 25 до 300%. Нажми на процент для сброса. «Переместить» меняет позицию. Поворот, перемещение и удаление сохраняются сразу. Отменить последнее изменение можно до закрытия.'],
+ ['Продолжение документа','В просмотрщике нажми «Добавить/продолжить» или дважды нажми имя PDF в списке. Подтверди продолжение. После сохранения следующая съёмка начнётся отдельно. Удерживай имя две секунды для переименования.'],
+ ['Экспорт','Чтобы скачать, отметь файлы в «Документах» и нажми «Скачать». Чтобы сменить формат при съёмке, открой редактор через миниатюру и нажми «Готово». JPG и PNG можно получить архивом. Word и Google Docs требуют OCR. При отсутствии авторизации Google открой экспортированный DOCX вручную в Google Docs. Проверь текст.'],
  ['Облако','Облако вверху открывает выбор хранилища. Для прямого доступа к Drive нужен OAuth. OneDrive и Dropbox работают через синхронизированную папку или системную отправку. При сбое проверь локальную копию.'],
- ['Резервное копирование','До создания PDF открой настройки и скачай резервную копию пакета. Готовые документы скачивай отдельно через меню. Не очищай данные сайта.'],
- ['Восстановление','После перезапуска открой черновик. Для восстановления из копии сначала сохрани текущую работу, затем выбери восстановление в настройках.'],
+ ['Резервное копирование','Дождись обработки и скачай резервную копию пакета в настройках. Для кадров камеры копия содержит только обработанные страницы. Готовые документы скачивай отдельно через меню. Не очищай данные сайта.'],
+ ['Восстановление','После перезапуска открой черновик. В нём остаются записанные страницы PDF. Незавершённые кадры могут потеряться. Для восстановления из копии сначала сохрани текущую работу, затем выбери восстановление в настройках.'],
  ['Решение проблем','Разреши доступ к камере, проверь свободное место. При ошибке обработки попробуй облегчённый режим в диагностике. Для обновления закрой камеру и открой настройки.'],
- ['Конфиденциальность','Снимки и обработка локальны. Облачное подключение может отправлять оригиналы и экспорт. Не включай его для конфиденциальных материалов без разрешения. Системная отправка передаёт файл выбранному приложению.'],
+ ['Конфиденциальность','Обработка локальна. Отдельные фотографии со встроенной камеры не сохраняются. В облако могут передаваться импортированные файлы и экспорт. Не включай его для конфиденциальных материалов без разрешения. Системная отправка передаёт файл выбранному приложению.'],
  ['Ограничения','Не закрывай браузер во время записи. Предел пакета — 200 снимков, до 300 при доступных ресурсах. Разворот даёт две страницы. Для стороннего PDF выбери «Файлы» и фильтр. Получится растровая копия без текстового слоя. PDF с паролем не поддерживаются. OCR, сгиб, границы и ориентация могут определяться ошибочно.'],
- ['История версий','4.0.6 Beta — автоматическая обработка после каждого снимка при открытой камере. 4.0.5 Beta — коррекция фона, контраст текста, ориентация, заполнение A4 и обновление миниатюр. 4.0.4 Beta — кнопка «Поделиться приложением» рядом с облаком. 4.0.3 Beta — улучшение сохранённых документов и фото. 4.0.2 Beta — отметь файлы справа и нажми «Скачать» или «Удалить». Несколько файлов скачиваются одним ZIP. Удаление требует подтверждения. 4.0.1 Beta — сохранение в выбранной папке и восстановление её после перезапуска. 4.0 Beta — библиотека, папки, съёмка разворотов, перестановка страниц. 3.7.6 — значок и обновление PWA. 3.6 — ручная коррекция границ.']
+ ['История версий','4.0.7 Beta — запись страниц сразу в PDF, улучшение контраста и ориентации, единый импорт и масштаб 25–300%. 4.0.6 Beta — автоматическая обработка после каждого снимка при открытой камере. 4.0.5 Beta — коррекция фона, контраст текста, ориентация, заполнение A4 и обновление миниатюр. 4.0.4 Beta — кнопка «Поделиться приложением» рядом с облаком. 4.0.3 Beta — улучшение сохранённых документов и фото. 4.0.2 Beta — отметь файлы справа и нажми «Скачать» или «Удалить». Несколько файлов скачиваются одним ZIP. Удаление требует подтверждения. 4.0.1 Beta — сохранение в выбранной папке и восстановление её после перезапуска. 4.0 Beta — библиотека, папки, съёмка разворотов, перестановка страниц. 3.7.6 — значок и обновление PWA. 3.6 — ручная коррекция границ.']
 ];
 function mountStudio(){
  document.body.classList.remove('boot4');document.body.classList.add('studio');
@@ -503,7 +578,7 @@ function mountStudio(){
  const storage=$('storageDialog'),sync=()=>storage.querySelector('.drive-config').hidden=!storage.querySelector('[value=gdrive]').checked;
  storage.onchange=sync;cloud.addEventListener('click',sync);
  const top=el4('div',null,'dashboard');
- top.innerHTML='<input type="search" id="search4" placeholder="Поиск документов" aria-label="Поиск документов"><div id="actions4"></div><div id="folders4"></div><div class="line4"><select aria-label="Сортировка" id="sort4"><option value="saved">Изменены</option><option value="created">Созданы</option><option value="name">По имени</option></select><button class="action" id="select4">Выбрать</button><button class="action" id="move4" hidden></button></div><button id="resume4" class="action" hidden></button><input hidden id="pdf4" type="file" accept="application/pdf,image/*,.scanflow">';
+ top.innerHTML='<input type="search" id="search4" placeholder="Поиск документов" aria-label="Поиск документов"><div id="actions4"></div><div id="folders4" hidden></div><div class="line4"><button class="action" id="select4">Выбрать</button><button class="action" id="move4" hidden></button></div><button id="resume4" class="action" hidden></button><input hidden id="pdf4" type="file" multiple accept="application/pdf,image/*,.scanflow">';
  const batch=el4('div',null,'line4');batch.id='batchTools4';batch.hidden=true;
  const count=el4('strong');count.id='batchCount4';count.setAttribute('aria-live','polite');
  const download=act('Скачать',()=>runSelection(false)),del=act('Удалить',()=>runSelection(true));
@@ -512,14 +587,15 @@ function mountStudio(){
  batch.append(count,act('Все',()=>{for(const box of qa('#savedFiles .pick4 input'))checked.add(box.value);selectionBar()}),act('Снять выбор',resetSelection),enhance,download,top.querySelector('#move4'),del);
  library.append(top,batch,$('savedFiles'),$('cameraBtn'));
  const layout=act('Сетка',()=>{grid=!grid;$('savedFiles').classList.toggle('grid4',grid);layout.innerHTML=icon(grid?'list':'grid');layout.setAttribute('aria-label',grid?'Список':'Сетка')},'grid');
- $('sort4').parentElement.append(layout);
- $('sort4').onchange=()=>renderFiles();$('search4').oninput=()=>{resetSelection();renderFiles()};
+ $('select4').parentElement.append(layout);
+ $('search4').oninput=()=>{resetSelection();renderFiles()};
  $('select4').onclick=()=>{selecting=!selecting;checked.clear();selectionBar()};
  $('move4').onclick=()=>moveFiles([...checked]);
  $('resume4').onclick=()=>{switchTab('capture');renderAll()};
- function quick(label,k,fn){const b=act(label,fn,k);b.append(el4('span',label));$('actions4').append(b)}
- quick('Файлы','file',()=>$('pdf4').click());$('pdf4').onchange=async e=>{const f=e.target.files[0];e.target.value='';try{await importPDF(f)}catch(err){toast(err.message,true)}};
- quick('Изображения','image',async()=>{if(shots.length||appendSession)return toast('Сначала заверши текущий черновик.',true);resetOptions();$('fileInput').click()});
+ function quick(label,k,fn){const b=act(label,fn,k);b.append(el4('span',label));$('actions4').append(b);return b}
+ quick('Файлы','file',()=>$('pdf4').click()).title='Импорт PDF и фотографий';
+ $('pdf4').onchange=async e=>{const files=Array.from(e.target.files);e.target.value='';try{await importFiles4(files)}catch(err){toast(err.message,true)}};
+ quick('Документы','documents',()=>{openFolder('');return renderFiles()}).id='documents4';
  quick('Новая папка','folder',async()=>{const name=prompt('Имя папки')?.trim();if(!name||folders.includes(name)||name==='Документы')return;const next=[...folders,name];await dbPut('meta','folders4',next);folders=next;openFolder(name);await renderFiles()});
  dbGet('meta','folders4').then(f=>{folders=f||[];if(!folder&&folders.includes(shots[0]?.libraryFolder))folder=shots[0].libraryFolder;folderBar();renderFiles()});
  const tools=el4('div',null,'line4 editor4');

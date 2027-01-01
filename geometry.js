@@ -568,18 +568,27 @@ function printedToneMask(lum,w,h,reference){
   if(bw<Math.max(9,W*.023)||bh<Math.max(9,H*.018)||count<Math.max(70,n*.00065)||count/area<.48||area>n*.42||left<4||top<4||right>W-5||bottom>H-5)continue;
   // Require a compact component and at least two sustained transitions at its
   // boundary. Soft, sheet-wide lighting gradients should not become graphics.
-  let edges=0;
+  let edges=0,background=0,samples=0;
   for(const side of [0,1,2,3]){
    let hits=0,total=0,len=side<2?bh:bw;
    for(let v=3;v<len-3;v+=2){
     let x=side===0?left:side===1?right:left+v,y=side===2?top:side===3?bottom:top+v;
     let dx=side===0?1:side===1?-1:0,dy=side===2?1:side===3?-1:0;
     let inside=mean(x+dx*2,y+dy*2,1),outside=mean(x-dx*4,y-dy*4,1);
-    total++;if(outside-inside>=18)hits++
+    total++;if(outside-inside>=18){hits++;background+=outside;samples++}
    }
    if(total&&hits/total>.48)edges++
   }
   if(edges<2)continue;
+  // Dense lines of type can merge into a rectangle at the analysis scale.
+  // Gaps matching the surrounding paper distinguish those bands from
+  // the continuous gray fill of a small illustration.
+  if(Math.min(bw,bh)<Math.max(22,Math.max(W,H)*.04)){
+   const light=background/samples-12;
+   let gaps=0;
+   for(let y=top;y<=bottom;y++)for(let x=left;x<=right;x++)if(g[y*W+x]>=light)gaps++;
+   if(gaps>area*.40)continue
+  }
   // Bounded region protection includes light text/halftone holes inside a panel.
   for(let y=top;y<=bottom;y++)mask.fill(1,y*W+left,y*W+right+1)
  }
@@ -588,9 +597,9 @@ function printedToneMask(lum,w,h,reference){
 
 function normalizePaper(data,w,h,shadow=false){
  const clamp=(v,a,b)=>Math.max(a,Math.min(b,v)),tile=Math.max(24,Math.min(64,Math.round(Math.min(w,h)/15))),nx=clamp(Math.round(w/tile),5,42),ny=clamp(Math.round(h/tile),5,56),n=nx*ny;
- const bg=new Float32Array(n),noise=new Float32Array(n),cr=new Float32Array(n),cb=new Float32Array(n),protect=new Float32Array(n),lum=new Uint8Array(w*h);
+ const bg=new Float32Array(n),noise=new Float32Array(n),cr=new Float32Array(n),cb=new Float32Array(n),protect=new Float32Array(n),texture=new Float32Array(n),lum=new Uint8Array(w*h);
  for(let i=0;i<lum.length;i++)lum[i]=Math.round(.299*data[i*4]+.587*data[i*4+1]+.114*data[i*4+2]);
- const quant=(hist,count,q)=>{let s=0;for(let i=0;i<256;i++){s+=hist[i];if(s>=count*q)return i}return 255};
+ const quant=(hist,count,q)=>{let s=0;for(let i=0;i<hist.length;i++){s+=hist[i];if(s>=count*q)return i}return hist.length-1};
  for(let ty=0;ty<ny;ty++)for(let tx=0;tx<nx;tx++){
   const i=ty*nx+tx,x0=Math.floor(tx*w/nx),x1=Math.floor((tx+1)*w/nx),y0=Math.floor(ty*h/ny),y1=Math.floor((ty+1)*h/ny),hist=new Uint32Array(256);let count=0;
   const step=Math.max(1,Math.floor(Math.min(x1-x0,y1-y0)/24));
@@ -600,8 +609,22 @@ function normalizePaper(data,w,h,shadow=false){
   // evidence of a picture. Keep the noise gate below faint stroke contrast.
   const mid=quant(hist,count,.67),hi=quant(hist,count,.86);
   bg[i]=mid;noise[i]=clamp(4+1.55*(hi-quant(hist,count,.50)),4,14);
-  let r=0,b=0,c=0,dark=0,solid=0;
-  for(let y=y0;y<y1;y+=step)for(let x=x0;x<x1;x+=step){const j=y*w+x,k=j*4,l=lum[j];if(l>=mid-7&&l<=hi+4){r+=data[k]-data[k+1];b+=data[k+2]-data[k+1];c++}if(l<mid-35)dark++;if(l<65)solid++}
+  const jitter=new Uint32Array(17);
+  let r=0,b=0,c=0,dark=0,solid=0,measured=0;
+  for(let y=y0;y<y1;y+=step)for(let x=x0;x<x1;x+=step){
+   const j=y*w+x,k=j*4,l=lum[j];
+   if(l>=mid-7&&l<=hi+4){
+    r+=data[k]-data[k+1];b+=data[k+2]-data[k+1];c++;
+    // Second differences distinguish sensor noise from a smooth gradient.
+    if(x&&x<w-1){
+     jitter[Math.min(16,Math.abs(lum[j-1]+lum[j+1]-2*l))]++;
+     measured++
+    }
+   }
+   if(l<mid-35)dark++;
+   if(l<65)solid++
+  }
+  texture[i]=clamp(quant(jitter,measured,.53)*1.15,3.5,11);
   cr[i]=r/Math.max(1,c);cb[i]=b/Math.max(1,c);if(mid<76||solid/count>.48||dark/count>.5)protect[i]=1;
  }
  const median=a=>{a.sort((x,y)=>x-y);return a[Math.floor(a.length/2)]||0};
@@ -614,7 +637,7 @@ function normalizePaper(data,w,h,shadow=false){
  const dark=new Uint8Array(n),connected=new Uint8Array(n),queue=[];
  for(let y=0;y<ny;y++)for(let x=0;x<nx;x++){const i=y*nx+x;
   const dot=cr[i]*pr+cb[i]*pb,mag=Math.hypot(cr[i],cb[i]),pm=Math.hypot(pr,pb);
-  const cast=pm>5&&mag<(warm?78:52)&&dot>0&&Math.abs(cr[i]*pb-cb[i]*pr)<pm*12;
+  const cast=pm>5&&mag<(warm?Math.max(78,pm*1.3):52)&&dot>0&&Math.abs(cr[i]*pb-cb[i]*pr)<pm*12;
   if(!cast&&Math.hypot(cr[i]-pr,cb[i]-pb)>14)protect[i]=1;
   if(ref>=100&&bg[i]<ref-34&&bg[i]>=76){dark[i]=1;if(x===0||y===0||x===nx-1||y===ny-1||Math.min(w,h)>1000&&(x===1||y===1||x===nx-2||y===ny-2)){connected[i]=1;queue.push(i)}}
  }
@@ -636,19 +659,22 @@ function normalizePaper(data,w,h,shadow=false){
  for(let i=0;i<n;i++)if(dark[i]&&!connected[i])protect[i]=1;
  const base=protect.slice();for(let y=0;y<ny;y++)for(let x=0;x<nx;x++){let i=y*nx+x;if(base[i])continue;for(const k of [x?i-1:-1,x<nx-1?i+1:-1,y?i-nx:-1,y<ny-1?i+nx:-1])if(k>=0&&base[k]&&Math.abs(bg[k]-bg[i])<22&&Math.hypot(cr[k]-cr[i],cb[k]-cb[i])<10&&bg[i]<ref-20)protect[i]=1}
  function smoothGrid(a){const b=a.slice();for(let y=0;y<ny;y++)for(let x=0;x<nx;x++){let vals=[];for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++)vals.push(a[clamp(y+dy,0,ny-1)*nx+clamp(x+dx,0,nx-1)]);b[y*nx+x]=median(vals)}return b}
- const B=smoothGrid(bg),N=smoothGrid(noise),figures=printedToneMask(lum,w,h,ref);
+ const B=smoothGrid(bg),N=smoothGrid(noise),T=smoothGrid(texture),figures=printedToneMask(lum,w,h,ref);
  // Background estimates in protected regions must not leak into adjacent paper.
  const paperWeights=Float32Array.from(protect,p=>1-p),paperValues=Float32Array.from(B,(v,i)=>v*paperWeights[i]);
  // Bilinear interpolation across a sharp shadow edge predicts a paper
  // level between light and shade. Limit correction there to levels supported
  // by nearby paper pixels, avoiding an artificial dark stripe.
- const low=B.slice(),probe=Math.max(3,Math.round(tile*.2));
+ const low=B.slice(),high=B.slice(),probe=Math.max(3,Math.round(tile*.2));
  for(let i=0;i<n;i++){
   for(let y=Math.max(0,Math.floor(i/nx)-1);y<=Math.min(ny-1,Math.floor(i/nx)+1);y++)
    for(let x=Math.max(0,i%nx-1);x<=Math.min(nx-1,i%nx+1);x++)
-    if(!protect[y*nx+x])low[i]=Math.min(low[i],B[y*nx+x])
+    if(!protect[y*nx+x]){
+     low[i]=Math.min(low[i],bg[y*nx+x]);high[i]=Math.max(high[i],bg[y*nx+x])
+    }
  }
  const out=new Uint8Array(lum.length),weight=new Uint8Array(lum.length);
+ const radius=clamp(Math.round(Math.max(w,h)/260),3,10);
  const cols=new Uint8Array(w),fractions=new Float32Array(w);
  for(let x=0;x<w;x++){
   const u=clamp((x+.5)*nx/w-.5,0,nx-1);
@@ -662,15 +688,27 @@ function normalizePaper(data,w,h,shadow=false){
    if(confidence<=.18)continue;
    let paper=mix(paperValues,a,b,A,B0,C,D)/confidence;
    const threshold=mix(N,a,b,A,B0,C,D),r=data[o]-data[o+1],bl=data[o+2]-data[o+1];
-   if(l<paper-threshold&&l>=Math.min(low[a],low[a+1],low[b],low[b+1])-7){
+   const nearbyFloor=Math.min(low[a],low[a+1],low[b],low[b+1]);
+   // Only widen the paper range near large illumination changes. On an
+   // evenly lit sheet a broad, pale stroke could otherwise look like shade.
+   const steep=Math.max(high[a],high[a+1],high[b],high[b+1])-nearbyFloor>24;
+   if(l<paper-threshold&&l>=nearbyFloor-(steep?2.7*threshold:7)){
     const level=paper-threshold;
     let hits=0,near=0;
     for(let dy=-probe;dy<=probe;dy+=probe)for(let dx=-probe;dx<=probe;dx+=probe){
      if(!dx&&!dy)continue;
      const z=lum[clamp(y+dy,0,h-1)*w+clamp(x+dx,0,w-1)];
-     if(z<level&&Math.abs(z-l)<10){hits++;near+=z}
+     if(z<level&&Math.abs(z-l)<(steep?Math.max(10,threshold):10)){hits++;near+=z}
     }
     if(hits>=4)paper=Math.min(paper,near/hits)
+    else if(steep&&threshold>10){
+     // A rounded book gutter may fall between sample points. The local
+     // slopes should then balance on both axes, even across the dark end.
+     const x0=Math.max(0,x-probe),x1=Math.min(w-1,x+probe),y0=Math.max(0,y-probe)*w,y1=Math.min(h-1,y+probe)*w;
+     const alongX=(lum[k-x+x0]+lum[k-x+x1])*.5;
+     const alongY=(lum[y0+x]+lum[y1+x])*.5;
+     if(Math.abs(alongX-l)<9&&Math.abs(alongY-l)<9)paper=Math.min(paper,(alongX+alongY)*.5)
+    }
    }
    let p=1-confidence;
    if(figures?.mask[Math.min(figures.h-1,Math.floor(y*figures.h/h))*figures.w+Math.min(figures.w-1,Math.floor(x*figures.w/w))])p=1;
@@ -684,7 +722,21 @@ function normalizePaper(data,w,h,shadow=false){
    const filtered=clamp((8*l+lum[left]+lum[right]+lum[up]+lum[down])/12,l-3,l+3);
    // Compare relative reflectance so the same mark in shade and in
    // direct light retains comparable contrast. Avoid hard binarization.
-   const deficit=Math.max(0,paper-filtered-threshold);
+   let deficit=Math.max(0,paper-filtered-threshold);
+   // Recover weak, narrow ink lost to a broad illumination/noise estimate.
+   // Compare both sides of the stroke and require support along its axis.
+   // A shadow edge has a bright flank on only one side. Average each flank
+   // vertically or horizontally so an isolated noisy sample cannot dominate.
+   if(!shadow&&p<.10&&l<paper-3&&deficit<paper*.22&&x>=radius&&x<w-radius&&y>=radius&&y<h-radius){
+    const Y=radius*w,X=radius;
+    const acrossX=Math.min(lum[k-X]+lum[up-X]+lum[down-X],lum[k+X]+lum[up+X]+lum[down+X])
+     -Math.max(l*3,l+lum[up]+lum[down]);
+    const acrossY=Math.min(lum[k-Y]+lum[left-Y]+lum[right-Y],lum[k+Y]+lum[left+Y]+lum[right+Y])
+     -Math.max(l*3,l+lum[left]+lum[right]);
+    const grain=mix(T,a,b,A,B0,C,D);
+    const signal=Math.max(acrossX,acrossY)/3-grain-Math.max(0,grain-6)*.75;
+    deficit=Math.max(deficit,Math.min(signal*1.65,paper*.22))
+   }
    const gain=shadow?clamp(760/paper,3.2,7):clamp(1000/paper,4.7,10);
    out[k]=clamp(255-deficit*gain,0,255);weight[k]=Math.round(255*(1-p));
   }

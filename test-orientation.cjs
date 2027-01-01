@@ -51,9 +51,40 @@ function page(lines){
  if(lines)for(let i=0;i<8;i++)g.fillText(lines[i%lines.length],65,100+i*45,1060);
  return c
 }
+// Wide margins and fine print previously fell below the default OSD
+// character count, especially when the text was turned sideways.
+function compactPage(lines,count,px,limit){
+ const c=newCanvas(1300,1838),g=c.getContext('2d');
+ g.fillStyle='#fefdfc';g.fillRect(0,0,c.width,c.height);
+ g.fillStyle='#333';g.font=px+'px DejaVu Sans';
+ for(let i=0;i<count;i++)g.fillText(lines[i%lines.length].slice(0,limit),72,108+i*px*1.52,1164);
+ return c
+}
 (async()=>{
+ api.warmOrientationWorker();
+ await vm.runInContext('orientationTail',api);
+ const warmed=vm.runInContext('orientationWorker',api);
+ assert(warmed,'preload the bundled OSD model');
  const w=await api.getOrientationWorker(),detect=w.detect.bind(w);
+ assert.equal(w,warmed,'reuse the warm model at the shutter');
  w.detect=canvas=>detect(canvas.toBuffer('image/png'));
+ for(const [count,px,limit] of [[1,28,90],[4,15,60]]){
+  for(const [script,lines] of Object.entries(scripts)){
+   const original=compactPage(lines,count,px,limit);
+   for(const angle of [0,90,180,270]){
+    const input=api.drawScaled(original,1900,angle),s={rotation:0};
+    const result=await api.autoOrientCanvas(input,s);
+    assert.equal(s.orientationStatus,'confirmed',[script,count,angle].join(' '));
+    assert.equal(s.autoRotation,(360-angle)%360,[script,count,angle].join(' '));
+    assert.equal(result.width,original.width);
+    assert.equal(result.height,original.height);
+    assert(result.getContext('2d').getImageData(0,0,1300,150).data.some((v,i)=>i%4===0&&v<100),'upright text');
+    result.width=result.height=1
+   }
+   original.width=original.height=1
+  }
+  console.log('PASS',count,count===1?'line at':'lines at',px,'px, all 4 scripts and 4 angles')
+ }
  for(const [script,lines] of Object.entries(scripts)){
   const original=page(lines);
   for(const angle of [0,90,180,270]){
@@ -69,6 +100,7 @@ function page(lines){
   console.log('PASS',script,'0°, 90°, 180°, 270°')
  }
  const blank=page(null),manual=api.drawScaled(page(scripts.ru),1800,180);
+ assert.equal(vm.runInContext('orientationMinChars',api),50,'restore dense text settings');
  assert.equal(await api.autoOrientCanvas(blank,{}),blank);
  assert.equal(await api.autoOrientCanvas(manual,{manualRotation:true}),manual);
  assert.equal(await api.autoOrientCanvas(manual,{rotation:90}),manual);
@@ -76,6 +108,13 @@ function page(lines){
  for(const [second,expected] of [[90,180],[0,null]]){
   const readings=[weak(180),weak(second)];
   assert.equal(await api.detectOrientation({detect:async()=>readings.shift()},manual),expected)
+ }
+ // A tilted sparse proxy must not become a 90° correction without a
+ // successful second measurement. Reject inconsistent scripts too.
+ for(const [second,script,expected] of [[180,'Latin',0],[0,'Latin',null],[180,'Arabic',null]]){
+  const reading=(angle,name)=>({data:{orientation_degrees:angle,orientation_confidence:2.5,script:name}});
+  const reads=[reading(0,'Latin'),reading(second,script)];
+  assert.equal(await api.detectOrientation({detect:async()=>reads.shift()},manual,{sparse:true,offset:90}),expected)
  }
  console.log('PASS blank page, manual priority and weak orientation confirmation')
 })().catch(e=>{console.error(e);process.exitCode=1}).finally(()=>api.closeOrientationWorker())

@@ -176,7 +176,7 @@ console.log('PASS: PDF atomic success/rollback, confidence preservation, single 
   setTimeout:()=>0,clearTimeout(){}});
  vm.runInContext(code,box);
  await vm.runInContext(`(async()=>{
-  drawScaled=()=>({width:100,height:120});
+  orientationSample=()=>({sample:{width:100,height:120},offset:0});
   loadTesseract=async()=>({createWorker:()=>Promise.reject(undefined)});
   const c={},s={};
   if(await autoOrientCanvas(c,s)!==c||s.autoRotation!==0||s.orientationStatus!=='unconfirmed')
@@ -218,17 +218,17 @@ console.log('PASS: PDF atomic success/rollback, confidence preservation, single 
  console.log('PASS: capture followed immediately by review or Done resumes automatic processing')
 
  // No Done, review, pump(), or processAll(). Hold the first render open so
- // the next shutter must save a second original without waiting for it.
+ // the next shutter must enqueue another frame without saving either one.
  run(`
   let originals=[],started=[],finished=[],releaseFirst,firstRender;
   saveCheckpoint=async id=>{if(id)originals.push(id)};
   pageCanvas=async s=>{
    started.push(s.id);
-   if(!originals.includes(s.id))throw Error('render before original was saved');
+   if(!s.pdfOnly||!cameraFrames.has(s)||originals.length)throw Error('camera source must be RAM-only');
    if(started.length===1)await firstRender;
    return {width:212,height:300}
   };
-  storePage=async s=>{finished.push(s.id);s.thumb='processed'};
+  storePage=async s=>{finished.push(s.id);s.thumb='processed';s.pdfPage={size:4,w:212,h:300}};
  `);
  async function until(condition,message){
   for(let i=0;i<200&&!run(condition);i++)await new Promise(resolve=>setTimeout(resolve,5));
@@ -248,25 +248,29 @@ console.log('PASS: PDF atomic success/rollback, confidence preservation, single 
   run('takePhoto()');
   assert.equal(run('capturePending'),1,'shutter blocked while processing');
   await run('captureTail');
-  assert.equal(run('originals.length'),2,'second original must be saved immediately');
+  assert.equal(run('originals.length'),0,'never save a camera original');
+  assert.equal(run('meta().shots.length'),0,'pending raw thumbnail in project');
+  assert.ok(run('shots.length===2&&shots.every(s=>cameraFrames.has(s))'));
   assert.equal(run('finished.length'),0,'camera processing must stay serial');
   run('releaseFirst()');
   await until('running.size===0 && shots.length===2 && shots.every(s=>s.state==="done" && s.thumb==="processed")',
    'Both captured pages should finish automatically');
-  assert.deepStrictEqual(Array.from(run('started')),Array.from(run('originals')));
-  assert.deepStrictEqual(Array.from(run('finished')),Array.from(run('originals')));
+  assert.deepStrictEqual(Array.from(run('started')),Array.from(run('shots.map(s=>s.id)')));
+  assert.deepStrictEqual(Array.from(run('finished')),Array.from(run('shots.map(s=>s.id)')));
   assert.ok(run("$('cameraDialog').open && cameraStream && !cameraFinishing && !captureFailures"));
  }
  console.log('PASS: automatic processing with the camera open, no Worker or previously paused queue, concurrent capture, ordered results')
- // A burst must not wait for the last JPEG. Delay its write and verify
+ assert.ok(run('meta().shots.length===2&&meta().shots.every(s=>s.thumb==="processed"&&s.pdfPage)'));
+ // A burst must not wait for the last JPEG. Delay encoding and verify
  // that only the first page runs, even after that page finishes.
  run(`
   shots=[];originals=[];started=[];finished=[];
   let allowWrite,writingSecond=false;
   const writeBarrier=new Promise(resolve=>allowWrite=resolve);
-  saveCheckpoint=async id=>{
-   if(originals.length===1){writingSecond=true;await writeBarrier}
-   originals.push(id)
+  const encode=canvasBlob;
+  canvasBlob=async (c,mime,quality)=>{
+   if(quality===.94&&shots.length===1){writingSecond=true;await writeBarrier}
+   return encode(c,mime,quality)
   };
   takePhoto();takePhoto()
  `);
@@ -276,6 +280,16 @@ console.log('PASS: PDF atomic success/rollback, confidence preservation, single 
  run('allowWrite()');
  await run('captureTail');
  await until('finished.length===2 && !running.size','second page should start after commit');
- assert.deepStrictEqual(Array.from(run('started')),Array.from(run('originals')));
- console.log('PASS: burst processes committed frames while next original is still writing')
+ assert.deepStrictEqual(Array.from(run('started')),Array.from(run('shots.map(s=>s.id)')));
+ assert.equal(run('originals.length'),0);
+ run(`
+  shots=Array.from({length:300},(_,i)=>({id:String(i),pdfOnly:true,pdfPage:{w:212,h:300,size:10},rotation:90,corners:[[0,0]],thumb:'processed'}));
+  for(const s of shots)cameraFrames.set(s,{size:2*MB});
+  trimCameraFrames()
+ `);
+ assert.equal(run('shots.filter(hasSource).length'),4);
+ assert.ok(run('meta().shots.every(s=>s.rotation===0&&!s.corners&&s.pdfPage)'));
+ run('shots[0].pdfPage=null;cameraFrames.set(shots[0],{size:65*MB});trimCameraFrames()');
+ assert.ok(run('cameraBacklogFull()&&hasSource(shots[0])&&meta().shots.length===299'));
+ console.log('PASS: RAM-only burst, bounded cache, 300 pages, recovery without repeating rotation or cropping')
 })().catch(e=>{console.error(e);process.exitCode=1});

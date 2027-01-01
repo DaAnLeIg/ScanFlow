@@ -10,14 +10,57 @@ function dbGet(store,key){return new Promise((res,rej)=>{let t=db.transaction(st
 function dbPut(store,key,value){return new Promise((res,rej)=>{let t=db.transaction(store,'readwrite');t.objectStore(store).put(value,key);t.oncomplete=res;t.onerror=()=>rej(t.error);t.onabort=()=>rej(t.error||Error('Запись прервана'))})}
 function dbDelete(store,key){return new Promise((res,rej)=>{let t=db.transaction(store,'readwrite');t.objectStore(store).delete(key);t.oncomplete=res;t.onerror=()=>rej(t.error)})}
 let appendSession=null;
-function meta(){return {v2:true,batchLimit,projectName,projectId,mode,settings,shots,cloudProvider,appendSession}}
+// Never serialize a camera frame or its unprocessed thumbnail, even during
+// pagehide, cloud sync, backups or a checkpoint for another page.
+const cameraFrames=new WeakMap();
+function hasSource(s){return !!s&&(!s.pdfOnly||cameraFrames.has(s))}
+function sourceForScan(s){
+ return cameraFrames.get(s)||dbGet('images',s.pdfOnly?processedKey(s,regions(s)[0]):s.id)
+}
+function cameraBacklogFull(){
+ const frames=new Set();let bytes=0;
+ for(const s of shots){
+  const f=cameraFrames.get(s);
+  if(!f||frames.has(f)||s.pdfPage&&!s.pdfDirty)continue;
+  frames.add(f);bytes+=f.size
+ }
+ return bytes>=((navigator.deviceMemory||4)<=2?24:64)*MB
+}
+// Without an in-memory frame, the committed PDF page is the new editing
+// surface. Its crop, rotation, book split and perspective are already baked in.
+function pageFromPDF(s){
+ const page={...s,rotation:0,manualRotation:true,fullFrame:true,pdfDirty:false,imageVersion:361,state:'done',size:s.pdfPage.size,type:'image/jpeg'};
+ for(const k of ['corners','manualBoundary','savedCorners','savedBoundary','geometry','edgeUncertain'])delete page[k];
+ if(s.spread)page.spread={...s.spread,uncertain:false};
+ return page
+}
+function trimCameraFrames(){
+ // Only retain a small, session-only window for undoing crop and refolding.
+ // Never evict an unfinished frame or one half of an unfinished spread.
+ const keep=new Set();let bytes=0,retained=0;
+ for(const s of shots){
+  const f=cameraFrames.get(s);
+  if(f&&(!s.pdfPage||s.pdfDirty||running.has(s.id)||cornerEdit?.id===s.id))keep.add(f)
+ }
+ for(let i=shots.length-1;i>=0;i--){
+  const s=shots[i],f=cameraFrames.get(s);
+  if(!f||keep.has(f))continue;
+  if(retained<4&&bytes+f.size<=16*MB){keep.add(f);retained++;bytes+=f.size;continue}
+  cameraFrames.delete(s);Object.assign(s,pageFromPDF(s));
+  for(const k of ['corners','manualBoundary','savedCorners','savedBoundary','geometry','edgeUncertain'])delete s[k]
+ }
+}
+function meta(){
+ const pages=shots.filter(s=>!s.pdfOnly||s.pdfPage).map(s=>s.pdfOnly&&hasSource(s)?pageFromPDF(s):s);
+ return {v2:true,batchLimit,projectName,projectId,mode,settings,shots:pages,cloudProvider,appendSession}
+}
 async function writeCloudFile(name,blob,sub=''){if(!cloudFolder)return;try{let dir=sub?await cloudFolder.getDirectoryHandle(sub,{create:true}):cloudFolder;let h=await dir.getFileHandle(name,{create:true}),w=await h.createWritable();await w.write(blob);await w.close()}catch(e){cloudFolder=null;$('storageInfo').textContent='Папка недоступна; локальная копия сохранена';if(!cloudWarning){toast('Облачная папка недоступна. Используется локальная копия.',true);cloudWarning=true}throw e}}
 async function saveMeta(cloud=true){if(!db)return;try{await persistQueue();if(cloud&&cloudFolder){try{await writeCloudFile('project.json',new Blob([JSON.stringify(meta())],{type:'application/json'}))}catch{}}}catch(e){resourceNotice('Не удалось сохранить проект: '+e.message+'. Освободи место.');$('saveStatus').textContent='Ошибка сохранения'}}
 function scheduleSave(){clearTimeout(saveTimer);$('saveStatus').textContent='Сохранение…';saveTimer=setTimeout(()=>saveMeta(),350)}
 async function openCloudDirectory(handle){if(!handle)return;let permission=await handle.queryPermission?.({mode:'readwrite'});if(permission&&permission!=='granted')return;cloudFolder=await handle.getDirectoryHandle('ScanFlow-'+projectId.slice(0,8),{create:true});cloudWarning=false;$('storageInfo').textContent=providers[cloudProvider]+' · '+handle.name;$('cloudStatus').textContent='Папка выбрана: '+handle.name+' / '+cloudFolder.name}
 async function configureCloud(){let chosen=document.querySelector('[name="provider"]:checked').value;if(busy||cloudPending)return toast('Дождись окончания синхронизации.');if(chosen==='gdrive'){return connectDrive()}if(chosen==='local'){driveToken=null;driveMode='folder';cloudProvider='local';cloudFolder=cloudHandle=null;await dbDelete('meta','cloud').catch(()=>{});$('storageInfo').textContent='Оригиналы остаются на устройстве';await saveMeta();$('storageDialog').close();return toast('Выбрано локальное хранилище.')}
 if(!window.showDirectoryPicker){driveToken=null;driveMode='folder';cloudProvider=chosen;cloudFolder=cloudHandle=null;await saveMeta();$('storageInfo').textContent=providers[chosen]+' · экспорт вручную';$('cloudStatus').textContent='Браузер не поддерживает выбор папки. Используй системный экспорт.';return toast('Выбор синхронизированной папки недоступен. Экспортируй файлы вручную.',true)}
-try{let h=await showDirectoryPicker({id:'scanflow-'+chosen,mode:'readwrite'});driveToken=null;driveMode='folder';cloudProvider=chosen;cloudHandle=h;await dbPut('meta','cloud',h);await openCloudDirectory(h);startBusy('Сохранение исходников в папку',false);for(let i=0;i<shots.length;i++){updateProgress(i,shots.length,shots[i].name);await writeCloudFile(cloudImageName(shots[i]),await dbGet('images',shots[i].id),'originals')}await saveMeta();toast('Папка подключена. Синхронизацию выполняет облачный клиент.');$('storageDialog').close()}catch(e){if(e.name!=='AbortError')toast('Не удалось подключить папку: '+e.message,true)}finally{finishBusy()}}
+try{let h=await showDirectoryPicker({id:'scanflow-'+chosen,mode:'readwrite'});driveToken=null;driveMode='folder';cloudProvider=chosen;cloudHandle=h;await dbPut('meta','cloud',h);await openCloudDirectory(h);startBusy('Сохранение исходников в папку',false);for(let i=0;i<shots.length;i++){updateProgress(i,shots.length,shots[i].name);if(!shots[i].pdfOnly)await writeCloudFile(cloudImageName(shots[i]),await dbGet('images',shots[i].id),'originals')}await saveMeta();toast('Папка подключена. Синхронизацию выполняет облачный клиент.');$('storageDialog').close()}catch(e){if(e.name!=='AbortError')toast('Не удалось подключить папку: '+e.message,true)}finally{finishBusy()}}
 function cleanResult(p){return p?.blocks?.some(b=>b.type==='text'||b.type==='image')}
 function allResults(){let list=[],n=0;for(let s of shots){for(let [i,p] of (s.results||[]).entries())list.push({...p,shotId:s.id,sequence:n+i+1});n+=regions(s).length}return list}
 function exposureCount(list=shots){
@@ -31,7 +74,7 @@ function getResult(){if(!activeResult)return null;let s=shots.find(x=>x.id===act
 function cloudImageName(s){let ext=({'image/jpeg':'jpg','image/png':'png','image/webp':'webp','image/gif':'gif','image/bmp':'bmp','image/heic':'heic','image/heif':'heif','image/tiff':'tiff'})[s.type]||'image';return s.id+'.'+ext}
 function fileBytes(n){return (n/1024/1024).toFixed(n>1024*1024?1:2)+' МБ'}
 function renderMeta(){let pages=allResults();$('navShots').textContent=shots.length;show($('reviewExport'),pages.length>0);$('queueInfo').textContent=shots.length?shots.length+' сним. · '+expectedPages()+' стр.':'Пакет пуст';$('sizeInfo').textContent=fileBytes(shots.reduce((n,s)=>n+s.size,0));$('batchInfo').textContent=shots.length>=200?'Собрано '+shots.length+' снимков':'Пакетная съёмка · 200+ снимков';$('clearBtn').disabled=busy||!shots.length;$('processBtn').disabled=$('quickProcess').disabled=busy||!shots.length;$('exportName').textContent=projectName;$('exportInfo').textContent=shots.length+' сним. · '+expectedPages()+' стр. · OCR: '+pages.length;qa('[data-export]').forEach(b=>{b.disabled=busy||(['docx','txt'].includes(b.dataset.export)?!pages.length||pages.length!==expectedPages():!shots.length)});$('cameraCount').textContent=shots.length+' снимков';void 0}
-function renderGrid(){let grid=$('photoGrid');grid.replaceChildren();$('dropzone').classList.toggle('empty',shots.length===0);show($('emptyContent'),!shots.length);show(grid,!!shots.length);for(let i=0;i<shots.length;i++){let s=shots[i],b=document.createElement('button');b.className='photo-card'+(s.id===selected?' active':'');b.type='button';b.draggable=false;b.dataset.id=s.id;let im=new Image();im.alt='Снимок '+(i+1);im.loading='lazy';im.src=s.thumb;let row=document.createElement('div');row.className='photo-meta';let number=document.createElement('b');number.textContent=String(i+1).padStart(2,'0');let type=document.createElement('span');type.textContent=('1 стр.')+(' · '+(s.state==='processing'?'Обработка…':s.state==='error'?'Проверить':s.state==='done'?((s.corners||s.manualBoundary)?'✓ вручную':s.fullFrame?'✓ весь кадр':s.edgeUncertain?'⚠ без обрезки':'✓'):'Очередь'));row.append(number,type);let name=document.createElement('span');name.className='filename';name.textContent=s.name;b.append(im,row,name);b.onclick=()=>{selected=s.id;previewOriginal=false;cornerEdit=null;renderGrid();renderPreview();renderMeta();pump();$('previewArea').scrollIntoView({block:'nearest'})};b.ondragstart=e=>{e.dataTransfer.setData('text/scanflow',s.id);e.dataTransfer.effectAllowed='move'};b.ondragover=e=>e.preventDefault();b.ondrop=e=>{let id=e.dataTransfer.getData('text/scanflow');if(id){e.stopPropagation();e.preventDefault();return;let from=shots.findIndex(x=>x.id===id),to=shots.findIndex(x=>x.id===s.id);if(from>=0&&to>=0&&from!==to){shots.splice(to,0,...shots.splice(from,1));renderAll();scheduleSave()}}};grid.append(b)}}
+function renderGrid(){let grid=$('photoGrid');grid.replaceChildren();$('dropzone').classList.toggle('empty',shots.length===0);show($('emptyContent'),!shots.length);show(grid,!!shots.length);for(let i=0;i<shots.length;i++){let s=shots[i],b=document.createElement('button');b.className='photo-card'+(s.id===selected?' active':'');b.type='button';b.draggable=false;b.dataset.id=s.id;let im=new Image();im.alt='Снимок '+(i+1);im.loading='lazy';im.src=scanThumb(s);let row=document.createElement('div');row.className='photo-meta';let number=document.createElement('b');number.textContent=String(i+1).padStart(2,'0');let type=document.createElement('span');type.textContent=('1 стр.')+(' · '+(s.state==='processing'?'Обработка…':s.state==='error'?'Проверить':s.state==='done'?((s.corners||s.manualBoundary)?'✓ вручную':s.fullFrame?'✓ весь кадр':s.edgeUncertain?'⚠ без обрезки':'✓'):'Очередь'));row.append(number,type);let name=document.createElement('span');name.className='filename';name.textContent=s.name;b.append(im,row,name);b.onclick=()=>{selected=s.id;previewOriginal=false;cornerEdit=null;renderGrid();renderPreview();renderMeta();pump();$('previewArea').scrollIntoView({block:'nearest'})};b.ondragstart=e=>{e.dataTransfer.setData('text/scanflow',s.id);e.dataTransfer.effectAllowed='move'};b.ondragover=e=>e.preventDefault();b.ondrop=e=>{let id=e.dataTransfer.getData('text/scanflow');if(id){e.stopPropagation();e.preventDefault();return;let from=shots.findIndex(x=>x.id===id),to=shots.findIndex(x=>x.id===s.id);if(from>=0&&to>=0&&from!==to){shots.splice(to,0,...shots.splice(from,1));renderAll();scheduleSave()}}};grid.append(b)}}
 async function loadImage(blob){if(!blob)throw Error('Исходный снимок не найден');if('createImageBitmap' in window){try{return await createImageBitmap(blob)}catch{}}return await new Promise((res,rej)=>{let im=new Image(),url=URL.createObjectURL(blob);im.onload=()=>{URL.revokeObjectURL(url);res(im)};im.onerror=()=>{URL.revokeObjectURL(url);rej(Error('Формат изображения не поддерживается браузером'))};im.src=url})}
 function newCanvas(w,h){let c=document.createElement('canvas');c.width=Math.max(1,Math.round(w));c.height=Math.max(1,Math.round(h));return c}
 function drawScaled(im,max=2400,rotation=0){let w=im.width||im.naturalWidth,h=im.height||im.naturalHeight,scale=Math.min(1,max/Math.max(w,h)),rw=w*scale,rh=h*scale,rot=rotation%360,c=newCanvas(rot%180?rh:rw,rot%180?rw:rh),ctx=c.getContext('2d');ctx.fillStyle='white';ctx.fillRect(0,0,c.width,c.height);ctx.translate(c.width/2,c.height/2);ctx.rotate(rot*Math.PI/180);ctx.drawImage(im,-rw/2,-rh/2,rw,rh);im.close?.();return c}
@@ -102,14 +145,39 @@ function evenLighting(c){
   ctx.putImageData(im,0,0);return c
 }
 
-async function baseCanvas(s,max=2600){if(s.spread)return spreadCanvas(s,max);return drawScaled(await loadImage(await dbGet('images',s.id)),max,s.rotation||0)}
+async function baseCanvas(s,max=2600){if(s.spread&&hasSource(s))return spreadCanvas(s,max);return drawScaled(await loadImage(await sourceForScan(s)),max,s.rotation||0)}
 function cropCanvas(c,r){let x=Math.round(r.x*c.width),y=Math.round(r.y*c.height),w=Math.max(1,Math.min(c.width-x,Math.round(r.w*c.width))),h=Math.max(1,Math.min(c.height-y,Math.round(r.h*c.height)));let out=newCanvas(w,h);out.getContext('2d').drawImage(c,x,y,w,h,0,0,w,h);return out}
 function regions(s){return [{x:0,y:0,w:1,h:1,part:'whole'}]}
 // Geometric processing runs outside the UI thread where workers are available.
+// Preview pixels live only for the duration of the scan. Never store an
+// intermediate image as an original, a processed page or a PDF checkpoint.
+const scanPreviews=new WeakMap();
+function dropScanPreview(s){
+ const preview=scanPreviews.get(s);
+ if(preview){preview.canvas.width=preview.canvas.height=1;scanPreviews.delete(s)}
+}
+function scanThumb(s){return scanPreviews.get(s)?.thumb||s.thumb}
+function showScanPreview(s,source){
+ if(s.state!=='processing'||!shots.includes(s)||s!==shots.at(-1)&&s.id!==selected)return;
+ let canvas,small;
+ try{
+  // Use the already corrected pixels while orientation and JPEG encoding run.
+  // Keep the working set small even with an entire book in the capture queue.
+  const inEditor=!cameraStream&&tab==='capture'&&s.id===selected;
+  canvas=drawScaled(source,inEditor?1000:420);
+  small=drawScaled(canvas,300);
+  const thumb=small.toDataURL('image/jpeg',.82);
+  if(!thumb.startsWith('data:image/'))return;
+  dropScanPreview(s);scanPreviews.set(s,{canvas,thumb});canvas=null;
+  if(cameraStream&&s===shots.at(-1)&&$('thumb4'))$('thumb4').src=thumb;
+  if(inEditor&&!previewOriginal&&!cornerEdit)renderPreview()
+ }catch(e){console.warn('Scan preview:',e?.message)}
+ finally{if(small)small.width=small.height=1;if(canvas)canvas.width=canvas.height=1}
+}
 async function geometryPixels(c,opts){
  const w=c.width,h=c.height,read=()=>c.getContext('2d',{willReadFrequently:true}).getImageData(0,0,w,h).data;
  if(typeof Worker==='function')try{
-  return await new Promise((resolve,reject)=>{let worker=new Worker('./geometry-worker.js?v=4.0.6'),timer,finish=(err,r)=>{clearTimeout(timer);worker.terminate();err?reject(err):resolve(r)};
+  return await new Promise((resolve,reject)=>{let worker=new Worker('./geometry-worker.js?v=4.0.7'),timer,finish=(err,r)=>{clearTimeout(timer);worker.terminate();err?reject(err):resolve(r)};
     timer=setTimeout(()=>finish(Error('Превышено время обработки')),90000);
     worker.onmessage=e=>finish(e.data.error?Error(e.data.error):null,e.data);
     worker.onerror=e=>{e.preventDefault?.();finish(Error(e.message||'Ошибка рабочего потока'))};
@@ -133,7 +201,7 @@ async function geometryPixels(c,opts){
  return ScanGeometry.process(read(),w,h,opts)
 }
 
-let orientationWorker=null,orientationTail=Promise.resolve(),orientationIdle=0,orientationRetryAfter=0;
+let orientationWorker=null,orientationTail=Promise.resolve(),orientationIdle=0,orientationRetryAfter=0,orientationMinChars=50;
 function orientationCorrection(data,minimum=8){
  if(!data||data.orientation_degrees===null||data.orientation_confidence===null)return null;
  const deg=Number(data.orientation_degrees),confidence=Number(data.orientation_confidence);
@@ -148,7 +216,7 @@ function orientationTimeout(p,ms,late){
  return Promise.race([watched,new Promise((_,reject)=>{timer=setTimeout(()=>{expired=true;reject(Error('Время анализа ориентации истекло'))},ms)})]).finally(()=>clearTimeout(timer))
 }
 async function closeOrientationWorker(){
- clearTimeout(orientationIdle);const w=orientationWorker;orientationWorker=null;
+ clearTimeout(orientationIdle);const w=orientationWorker;orientationWorker=null;orientationMinChars=50;
  try{await w?.terminate()}catch{}
 }
 async function getOrientationWorker(){
@@ -164,38 +232,119 @@ async function getOrientationWorker(){
   langPath:root+'lang',gzip:!bundled,legacyCore:true,legacyLang:true,cacheMethod:bundled?'none':'write',
   errorHandler:reject
  }).then(resolve,reject));
- orientationWorker=await orientationTimeout(ready,45000,w=>w.terminate().catch(()=>{}));
+ orientationWorker=await orientationTimeout(ready,bundled?12000:45000,w=>w.terminate().catch(()=>{}));
  return orientationWorker
 }
-async function detectOrientation(w,sample){
+// Make a disposable OSD sample. Tightening the field of view helps both
+// short lines and fine print. Never crop or rescale the actual stored page.
+function orientationSample(source){
+ const mini=drawScaled(source,560),w=mini.width,h=mini.height;
+ try{
+  if(w<12||h<12)return {sample:null};
+  const rgba=mini.getContext('2d').getImageData(0,0,w,h).data;
+  const rows=new Uint32Array(h),cols=new Uint32Array(w);
+  let count=0;
+  for(let y=2;y<h-2;y++)for(let x=2;x<w-2;x++){
+   const i=(y*w+x)*4+1,v=rgba[i];
+   if(v>202||Math.max(rgba[i-8],rgba[i+8],rgba[i-w*8],rgba[i+w*8])-v<43)continue;
+   rows[y]++;cols[x]++;count++
+  }
+  if(count<35)return {sample:null};
+  const extent=p=>{
+   let lo=0,hi=p.length-1,energy=0;
+   for(const n of p)energy+=n*n;
+   for(let b=count*.008;lo<hi&&b>=p[lo];lo++)b-=p[lo];
+   for(let b=count*.008;lo<hi&&b>=p[hi];hi--)b-=p[hi];
+   return {lo,hi,energy}
+  };
+  const x=extent(cols),y=extent(rows),ratio=y.energy/x.energy;
+  const axis=ratio>2?0:ratio<.5?90:null;
+  const k=source.width/w;
+  // Keep a guard band around dots, ascenders and descenders.
+  const bounds=(a,n,max)=>{
+   const width=Math.min(max,Math.ceil((a.hi-a.lo+1)*max/n)+Math.ceil(16*k));
+   const start=Math.max(0,Math.min(max-width,Math.round((a.lo+a.hi+1)*max/n/2-width/2)));
+   return [start,width]
+  };
+  const [sx,sw]=bounds(x,w,source.width),[sy,sh]=bounds(y,h,source.height);
+  const sparse=axis!==null&&sw*sh<source.width*source.height*.18;
+  const scale=Math.min(2.4,(sparse?1580:1800)/Math.max(sw,sh));
+  // OSD can skip joined script when it sees just one vertical line.
+  // Classify a horizontal proxy at both polarities, then undo this offset.
+  const offset=sparse&&axis===90?90:0;
+  const sample=newCanvas((offset?sh:sw)*scale,(offset?sw:sh)*scale),ctx=sample.getContext('2d');
+  ctx.imageSmoothingQuality='high';
+  if(offset){ctx.translate(sample.width,0);ctx.rotate(Math.PI/2)}
+  ctx.drawImage(source,sx,sy,sw,sh,0,0,offset?sample.height:sample.width,offset?sample.width:sample.height);
+  return {sample,sparse,offset}
+ }finally{mini.width=mini.height=1}
+}
+async function detectOrientation(w,sample,hints={}){
+ const {sparse}=hints;
+ // Lower the minimum count only for compact lines. Restore the normal
+ // evidence budget for dense pages on the same serialised worker.
+ const minimum=sparse?16:50;
+ if(w===orientationWorker&&minimum!==orientationMinChars){
+  await orientationTimeout(w.setParameters({min_characters_to_try:String(minimum)}),3000);
+  orientationMinChars=minimum
+ }
  const {data}=await orientationTimeout(w.detect(sample),12000);
  const correction=orientationCorrection(data);
  if(correction!==null)return correction;
- // Short text may score below the normal threshold. Require agreement
- // after a quarter turn before applying a weaker non-zero correction.
- const candidate=orientationCorrection(data,4);
- if(!candidate)return null;
- const probe=drawScaled(sample,1800,90);
+ // A weak score must agree on a separate rotated, rescaled probe.
+ // Below 4 require a clear line direction and the same writing system.
+ const relaxed=sparse&&data?.script&&data.script!=='Common';
+ const floor=relaxed?1.65:4;
+ const candidate=orientationCorrection(data,floor);
+ if(candidate===null||relaxed&&candidate%180!==0)return null;
+ if(candidate===0&&!hints.offset&&Number(data.orientation_confidence)>=4)return 0;
+ const turn=relaxed?180:90;
+ const probe=drawScaled(sample,relaxed?Math.round(Math.max(sample.width,sample.height)*.88):1800,turn);
  try{
-  const check=await orientationTimeout(w.detect(probe),12000);
-  return orientationCorrection(check.data,4)===(candidate+270)%360?candidate:null
+  const {data:check}=await orientationTimeout(w.detect(probe),12000);
+  if(orientationCorrection(check,floor)!==(candidate+360-turn)%360)return null;
+  if(relaxed&&Math.min(data.orientation_confidence,check.orientation_confidence)<4&&
+    (check.script!==data.script||Number(data.orientation_confidence)+Number(check.orientation_confidence)<4))return null;
+  return candidate
  }finally{probe.width=probe.height=1}
+}
+
+function idleOrientationWorker(){
+ clearTimeout(orientationIdle);
+ orientationIdle=setTimeout(()=>{
+  orientationTail=orientationTail.then(closeOrientationWorker).catch(()=>{})
+ },30000)
+}
+function warmOrientationWorker(){
+ if(typeof Worker!=='function'||typeof location==='undefined'||location.hostname!=='appassets.androidplatform.net'||Date.now()<orientationRetryAfter)return;
+ clearTimeout(orientationIdle);
+ // Share one model with the shutter. Keep camera startup independent of it.
+ orientationTail=orientationTail.then(async()=>{
+  try{await getOrientationWorker()}
+  catch(e){await closeOrientationWorker();console.warn('OSD warmup:',e?.message||'Worker unavailable')}
+  finally{idleOrientationWorker()}
+ }).catch(()=>{})
 }
 async function autoOrientCanvas(canvas,s){
  if(s.manualRotation||s.rotation||typeof Worker!=='function')return canvas;
  if(Date.now()<orientationRetryAfter){s.orientationStatus='unavailable';return canvas}
- let sample=drawScaled(canvas,1800);
  const job=orientationTail.then(async()=>{
   clearTimeout(orientationIdle);
+  let sample;
   try{
-   return await detectOrientation(await getOrientationWorker(),sample)
+   const hint=orientationSample(canvas);
+   sample=hint.sample;
+   if(!sample)return null;
+   const correction=await detectOrientation(await getOrientationWorker(),sample,hint);
+   return correction===null?null:(correction+hint.offset)%360
   }catch(e){
    orientationRetryAfter=Date.now()+15000;
    await closeOrientationWorker();console.warn('OSD fallback:',e?.message||e||'Worker unavailable');return null
-  }finally{sample.width=sample.height=1;orientationIdle=setTimeout(()=>{orientationTail=orientationTail.then(closeOrientationWorker).catch(()=>{})},30000)}
+  }finally{if(sample)sample.width=sample.height=1;idleOrientationWorker()}
  });
  orientationTail=job.catch(()=>{});
  const correction=await job;
+ if(s.manualRotation||s.rotation)return canvas;
  s.orientationStatus=correction===null?'unconfirmed':'confirmed';s.autoRotation=correction||0;
  if(!correction)return canvas;
  const out=drawScaled(canvas,Math.max(canvas.width,canvas.height),correction);canvas.width=canvas.height=1;return out
@@ -217,11 +366,13 @@ async function pageCanvas(s,r,enhance=false,max=2600){
  try{
   raw.getContext('2d').putImageData(new ImageData(result.data,result.w,result.h),0,0);
   result.data=null;
+  showScanPreview(s,raw);
   raw=await autoOrientCanvas(raw,s);
   const l=ScanGeometry.a4Layout(raw.width,raw.height,max,result.status.fillA4);
   const out=newCanvas(l.w,l.h),target=out.getContext('2d');
   target.fillStyle='#fff';target.fillRect(0,0,l.w,l.h);target.imageSmoothingQuality='high';
   target.drawImage(raw,l.x,l.y,l.drawW,l.drawH);
+  if(s.autoRotation||result.status.fillA4)showScanPreview(s,out);
   return out
  }finally{raw.width=raw.height=1}
 }
@@ -283,6 +434,7 @@ async function renderPreview(){
  for(const id of ['rotateBtn','deleteBtn','resetCorners','fullFrameBtn'])$(id).disabled=busy||!!cornerEdit||s.state==='processing'||s.state==='invalidating';
  $('manualCorners').disabled=busy||s.state==='invalidating'||!!cornerEdit?.applying;
  const compare=$('toggleOriginal');
+ compare.hidden=!hasSource(s);
  compare.disabled=!!cornerEdit||pending||!(s.imageVersion>=34);
  compare.textContent=pending?(paused?'Пауза':'Обработка…'):s.state==='error'&&!s.pdfPage?'Оригинал':original?'Показать обработанный':'Показать оригинал';
  $('manualCorners').textContent=cornerEdit?'Отмена':'Границы';
@@ -291,6 +443,12 @@ async function renderPreview(){
  const cv=$('previewCanvas');cv.classList.toggle('boundary-edit',!!cornerEdit);
  try{
   if(cornerEdit?.source&&cornerEdit.id===s.id){cv.dataset.shot=s.id;cv.width=cornerEdit.source.width;cv.height=cornerEdit.source.height;paintBoundary();return}
+  const live=pending&&!previewOriginal&&!cornerEdit&&scanPreviews.get(s);
+  if(live){
+   const page=live.canvas;
+   cv.dataset.shot=s.id;cv.width=page.width;cv.height=page.height;
+   cv.getContext('2d').drawImage(page,0,0);return
+  }
   const c=original?await baseCanvas(s,1500):await pageCanvas(s,regions(s)[0],true,1800);
   if(token!==previewRun){c.width=c.height=1;return}
   cv.dataset.shot=s.id;cv.width=c.width;cv.height=c.height;
@@ -338,15 +496,15 @@ function switchTab(t){if(!['capture','review','export','files'].includes(t))retu
 function startBusy(title,canCancel=true){busy=true;for(let k of Object.keys(settings))$(k).disabled=true;cancelled=false;$('progressTitle').textContent=title;$('progressText').textContent='Подготовка…';$('progressFill').style.width='0%';show($('progressBar'));$('cancelBtn').disabled=!canCancel;qa('#cameraBtn,#importBtn,#folderBtn,#emptyImport,#demoBtn,#backupBtn,#restoreBtn,#storageBtn,#rotateBtn,#deleteBtn,#prevBtn,#nextBtn').forEach(b=>b.disabled=true);renderMeta()}
 function updateProgress(a,b,t=''){const p=b?Math.min(100,Math.round(a/b*100)):0;$('progressFill').style.width=p+'%';$('progressText').textContent=(b?Math.min(b,Math.ceil(a))+' / '+b+' · ':'')+t}
 function finishBusy(){busy=false;queueMicrotask(pump);for(let k of Object.keys(settings))$(k).disabled=false;cancelled=false;show($('progressBar'),false);qa('#cameraBtn,#importBtn,#folderBtn,#emptyImport,#demoBtn,#backupBtn,#restoreBtn,#storageBtn,#rotateBtn,#deleteBtn').forEach(b=>b.disabled=false);renderMeta();renderPreview()}
-async function addFiles(files,quiet=false,captureMode=mode){if(busy||adding||(!quiet&&capturePending))return toast('Дождись сохранения текущего снимка.');let list=Array.from(files).filter(f=>f.type.startsWith('image/')||/\.(jpeg|jpg|png|webp|bmp|gif|heic|heif|tif|tiff)$/i.test(f.name||''));if(!list.length)return toast('Выбери изображения.',true);adding=true;let count=0;try{for(let f of list){if(exposureCount()>=batchLimit){resourceNotice('Достигнут лимит '+batchLimit+'. Проверь возможность расширения или сохрани пакет.');break}if(!await checkSpace(Math.max(f.size*(captureMode?.book?4:2),4*MB)))break;let c,id=uid();try{c=drawScaled(await loadImage(f),300);let shot={id,libraryFolder:shots[0]?.libraryFolder??(typeof folder==='string'?folder:''),name:f.name||'Снимок.jpg',thumb:c.toDataURL('image/jpeg',.7),size:f.size,type:f.type||'image/jpeg',rotation:0,mode:'single',split:50,results:[],state:'saving'};if(typeof captureMode==='object'){shot.filter=captureMode.filter||'smart';shot.cameraPage=true}
- // Admit a page only after its original has been committed. Other pages
- // can run while the next shutter is encoding or writing its own image.
+async function addFiles(files,quiet=false,captureMode=mode){if(busy||adding||(!quiet&&capturePending))return toast('Дождись сохранения текущего снимка.');let list=Array.from(files).filter(f=>f.type.startsWith('image/')||/\.(jpeg|jpg|png|webp|bmp|gif|heic|heif|tif|tiff)$/i.test(f.name||''));if(!list.length)return toast('Выбери изображения.',true);adding=true;let count=0;try{for(let f of list){if(exposureCount()>=batchLimit){resourceNotice('Достигнут лимит '+batchLimit+'. Проверь возможность расширения или сохрани пакет.');break}if(!await checkSpace(Math.max(f.size*(captureMode?.book?4:2),4*MB)))break;let c,id=uid();try{c=drawScaled(await loadImage(f),300);let shot={id,libraryFolder:shots[0]?.libraryFolder??(typeof folder==='string'?folder:''),name:f.name||'Снимок.jpg',thumb:c.toDataURL('image/jpeg',.7),size:f.size,type:f.type||'image/jpeg',rotation:0,mode:'single',split:50,results:[],state:'saving'};if(typeof captureMode==='object'){shot.filter=captureMode.filter||'smart';shot.cameraPage=true;if(captureMode.fromCamera)shot.pdfOnly=true}
+ // Camera exposures go straight into the render queue. Imported files keep
+ // their existing recovery path until the user finishes the document.
  let saved;
  if(captureMode?.book)saved=await storeSpread(shot,f,c,captureMode);
- else{shots.push(shot);try{await saveCheckpoint(id,f)}catch(e){shots.pop();throw e}saved=[shot]}
- for(const page of saved)page.state='queued';
+ else{shots.push(shot);if(!shot.pdfOnly)try{await saveCheckpoint(id,f)}catch(e){shots.pop();throw e}saved=[shot]}
+ for(const page of saved){if(page.pdfOnly)cameraFrames.set(page,f);page.state='queued'}
  if(shot.cameraPage&&!resourceBlocked&&!autoSaveReason&&!manualPause)paused=false;
- selected=id;previewOriginal=false;count++;if(exposureCount()>=HARD_LIMIT&&!shots.some(p=>p.spread?.uncertain))requestAutoSave('limit');renderMeta();if(!quiet&&count%10===0)renderGrid();if(cloudProvider==='gdrive'&&driveMode==='api')enqueueCloud(shot);else if(cloudFolder)writeCloudFile(cloudImageName(shot),f,'originals').catch(()=>{});pump()}catch(e){resourceNotice('Снимок не сохранён: '+e.message+'. Освободи место или экспортируй пакет.');break}finally{if(c)c.width=c.height=1}}}finally{adding=false;if(!quiet||!cameraStream)renderAll();else renderMeta();pump();if(count&&!quiet&&typeof mountStudio==='function'&&!$('cameraDialog').open)switchTab('capture')}return count}
+ selected=id;previewOriginal=false;count++;if(exposureCount()>=HARD_LIMIT&&!shots.some(p=>p.spread?.uncertain))requestAutoSave('limit');renderMeta();if(!quiet&&count%10===0)renderGrid();if(!shot.pdfOnly){if(cloudProvider==='gdrive'&&driveMode==='api')enqueueCloud(shot);else if(cloudFolder)writeCloudFile(cloudImageName(shot),f,'originals').catch(()=>{})}pump()}catch(e){resourceNotice('Снимок не сохранён: '+e.message+'. Освободи место или экспортируй пакет.');break}finally{if(c)c.width=c.height=1}}}finally{adding=false;if(!quiet||!cameraStream)renderAll();else renderMeta();pump();if(count&&!quiet&&typeof mountStudio==='function'&&!$('cameraDialog').open)switchTab('capture')}return count}
 async function deleteShot(){let s=getShot();if(!s||busy||capturePending||s.state==='processing')return;if(!confirm('Удалить этот снимок из проекта?'))return;let idx=shots.indexOf(s);shots.splice(idx,1);try{await saveCheckpoint(null,null,[s.id,processedKey(s,regions(s)[0])])}catch(e){shots.splice(idx,0,s);return toast(e.message,true)}if(cloudFolder)try{let dir=await cloudFolder.getDirectoryHandle('originals');await dir.removeEntry(cloudImageName(s))}catch{};selected=shots[Math.min(idx,shots.length-1)]?.id??null;await saveMeta();renderAll()}
 async function clearProject(){
  if(busy||adding||capturePending||running.size||(!shots.length&&!appendSession)||!confirm('Удалить текущий пакет? Готовые файлы останутся.'))return;
@@ -406,38 +564,41 @@ async function homeCamera(){
 }
 let nativePending=false;
 function pickNative(){nativePending=true;$('cameraInput').click()}
-async function cameraStart(){if(cornerEdit)return toast('Заверши выбор углов или нажми «Отмена».');if(busy||cameraFinishing||updating||adding||capturePending||autoSaveReason||exposureCount()>=batchLimit||!await checkSpace(12*MB))return;if(!navigator.mediaDevices?.getUserMedia){pickNative();return} captureFailures=0;let epoch=++cameraEpoch;$('cameraDialog').showModal();renderMeta();$('cameraLoading').textContent='Подключение камеры…';show($('cameraLoading'));$('captureBtn').disabled=true;try{let st=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:3000},height:{ideal:2200}},audio:false});if(!$('cameraDialog').open||epoch!==cameraEpoch){st.getTracks().forEach(t=>t.stop());return}cameraStream=st;let video=$('cameraVideo');video.srcObject=st;await video.play();configureFlash();if(epoch!==cameraEpoch||!$('cameraDialog').open)return;show($('cameraLoading'),false);renderMeta();pump();startContourPreview()}catch(e){if(epoch!==cameraEpoch)return;$('cameraLoading').textContent='Камера недоступна. Разреши доступ или выбери «Камера устройства».'}}
+async function cameraStart(){if(cornerEdit)return toast('Заверши выбор углов или нажми «Отмена».');if(busy||cameraFinishing||updating||adding||capturePending||autoSaveReason||exposureCount()>=batchLimit||!await checkSpace(12*MB))return;if(!navigator.mediaDevices?.getUserMedia){pickNative();return} captureFailures=0;let epoch=++cameraEpoch;$('cameraDialog').showModal();renderMeta();$('cameraLoading').textContent='Подключение камеры…';show($('cameraLoading'));$('captureBtn').disabled=true;try{let st=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:3000},height:{ideal:2200}},audio:false});if(!$('cameraDialog').open||epoch!==cameraEpoch){st.getTracks().forEach(t=>t.stop());return}cameraStream=st;let video=$('cameraVideo');video.srcObject=st;await video.play();configureFlash();if(epoch!==cameraEpoch||!$('cameraDialog').open)return;show($('cameraLoading'),false);renderMeta();pump();startContourPreview();
+ if(!lightMode&&(!navigator.deviceMemory||navigator.deviceMemory>=4))warmOrientationWorker()}catch(e){if(epoch!==cameraEpoch)return;$('cameraLoading').textContent='Камера недоступна. Разреши доступ или выбери «Камера устройства».'}}
 let contourWorker=null,contourTimer=null,contourGeneration=0;
 function stopContourPreview(){contourGeneration++;clearTimeout(contourTimer);contourWorker?.terminate();contourWorker=null;let cv=$('cameraOverlay');if(cv)cv.getContext('2d').clearRect(0,0,cv.width,cv.height)}
 function startContourPreview(){
  stopContourPreview();if(typeof Worker!=='function')return;let generation=contourGeneration,video=$('cameraVideo'),overlay=$('cameraOverlay'),label=$('cameraContourStatus');let sample=newCanvas(400,300);
- try{contourWorker=new Worker('./geometry-worker.js?v=4.0.6')}catch{return}let schedule=()=>{if(generation===contourGeneration&&cameraStream)contourTimer=setTimeout(tick,700)};
+ try{contourWorker=new Worker('./geometry-worker.js?v=4.0.7')}catch{return}let schedule=()=>{if(generation===contourGeneration&&cameraStream)contourTimer=setTimeout(tick,700)};
  let tick=()=>{if(!cameraStream||generation!==contourGeneration)return;if(capturePending||!video.videoWidth||resourceBlocked){schedule();return}let k=400/Math.max(video.videoWidth,video.videoHeight);sample.width=Math.max(1,Math.round(video.videoWidth*k));sample.height=Math.max(1,Math.round(video.videoHeight*k));let ctx=sample.getContext('2d',{willReadFrequently:true});ctx.drawImage(video,0,0,sample.width,sample.height);let data=ctx.getImageData(0,0,sample.width,sample.height).data;try{contourWorker.postMessage({id:generation,data,w:sample.width,h:sample.height,detectOnly:true},[data.buffer])}catch{schedule()}};
  contourWorker.onmessage=e=>{if(generation!==contourGeneration)return;let model=e.data.model,ctx=overlay.getContext('2d');overlay.width=sample.width;overlay.height=sample.height;if(model){let map=ScanGeometry.mapFor(model);if(map){ctx.strokeStyle='#fff';ctx.shadowColor='#111';ctx.shadowBlur=3;ctx.fillStyle=ctx.strokeStyle;ctx.lineWidth=1.6;ctx.beginPath();let path=ScanGeometry.visibleOutline(model);path.forEach(([x,y],i)=>i?ctx.lineTo(x*overlay.width,y*overlay.height):ctx.moveTo(x*overlay.width,y*overlay.height));ctx.closePath();ctx.stroke();for(let [x,y] of ScanGeometry.clipPolygon(model.quad)){ctx.beginPath();ctx.arc(x*overlay.width,y*overlay.height,2.6,0,Math.PI*2);ctx.fill()}}label.textContent=model.partial?'Часть поля за кадром · проверь текст':model.curved?'Изгиб страницы':'Контур документа'}else{label.textContent='Поиск границ и строк';label.classList.remove('found')}schedule()};
  contourWorker.onerror=()=>{label.textContent='Контур проверяется после снимка';stopContourPreview()};tick()
 }
 function cameraStop(){if(!nativePending&&!$('cameraDialog').open)releaseEmptyAppend();cameraEpoch++;stopContourPreview();cameraStream?.getTracks().forEach(t=>t.stop());cameraStream=null;$('cameraVideo').srcObject=null;renderAll();pump()}
-function takePhoto(){let v=$('cameraVideo');if(!v.videoWidth||busy||cameraFinishing||updating||resourceBlocked||autoSaveReason||capturePending>=2||exposureCount()+capturePending>=batchLimit)return;let c=newCanvas(v.videoWidth,v.videoHeight),captureMode=captureOptions();c.getContext('2d').drawImage(v,0,0);capturePending++;renderMeta();captureTail=captureTail.catch(()=>{}).then(async()=>{try{let b=await canvasBlob(c,'image/jpeg',captureMode.quality),f=new File([b],'Снимок-'+String(shots.length+1).padStart(3,'0')+'.jpg',{type:'image/jpeg'});if(await addFiles([f],true,captureMode)!==1)captureFailures++}catch(e){captureFailures++;toast('Снимок не сохранён: '+e.message,true)}finally{c.width=c.height=1;capturePending--;renderMeta();if(!cameraStream)renderAll();pump()}})}
+function takePhoto(){let v=$('cameraVideo');if(!v.videoWidth||busy||cameraFinishing||updating||resourceBlocked||autoSaveReason||cameraBacklogFull()||capturePending>=2||exposureCount()+capturePending>=batchLimit)return;let c=newCanvas(v.videoWidth,v.videoHeight),captureMode={...captureOptions(),fromCamera:true};c.getContext('2d').drawImage(v,0,0);capturePending++;renderMeta();captureTail=captureTail.catch(()=>{}).then(async()=>{try{let b=await canvasBlob(c,'image/jpeg',captureMode.quality),f=new File([b],'Снимок-'+String(shots.length+1).padStart(3,'0')+'.jpg',{type:'image/jpeg'});if(await addFiles([f],true,captureMode)!==1)captureFailures++}catch(e){captureFailures++;toast('Снимок не сохранён: '+e.message,true)}finally{c.width=c.height=1;capturePending--;renderMeta();if(!cameraStream)renderAll();pump()}})}
 async function finishCameraPDF(){
  if(cameraFinishing||busy||updating||(!shots.length&&!capturePending))return;
  cameraFinishing=true;stopContourPreview();renderMeta();
  let status=$('cameraContourStatus');if(status){status.textContent='Сохраняю последние снимки…';status.classList.remove('found')}
  try{
-  await captureTail; // includes image encoding and IndexedDB writes, in capture order
+  await captureTail; // all shutter events have now entered the render queue
   if(captureFailures){
    if(!shots.length){resourceNotice('Ни один снимок не сохранён. Проверь память и попробуй снова.');return}
    if(!confirm('Некоторые снимки не удалось сохранить ('+captureFailures+'). Создать PDF только из сохранённых снимков?'))return;
   }
   if(!shots.length)return;
   cameraStop();if($('cameraDialog').open)$('cameraDialog').close();
-  switchTab('capture');chooseFormat();
+  switchTab('capture');chooseFormat(true);
  }catch(e){resourceNotice('PDF не сохранён. Снимки остаются в пакете: '+(e.message||e))}
  finally{cameraFinishing=false;renderMeta();pump();if($('cameraDialog').open){if(status)status.textContent='Можно продолжить съёмку';if(cameraStream)startContourPreview()}}
 }
 async function demo(){let list=[];for(let i=0;i<3;i++){let c=newCanvas(1050,1400),ctx=c.getContext('2d');ctx.fillStyle='#fffdfa';ctx.fillRect(0,0,1050,1400);ctx.fillStyle='#4d665a';ctx.font='25px sans-serif';ctx.fillText('УЧЕБНЫЙ ДОКУМЕНТ',85,70);ctx.fillStyle='#1e342c';ctx.font='bold 45px sans-serif';ctx.fillText(['Сканирование документов','Хранение и обработка','Работа с результатом'][i],85,160);ctx.font='31px sans-serif';let txt=[['Цифровая копия сохраняет содержание','исходного бумажного документа.','Проверь резкость и освещение страницы.'],['Оригиналы можно хранить на устройстве','или в синхронизированной папке.','Распознавание начинается после съёмки.'],['Проверь распознанный текст вручную.','Иллюстрации можно выделить отдельно.','Экспортируй результат в DOCX или PDF.']][i];txt.forEach((v,j)=>ctx.fillText(v,85,235+j*49));ctx.fillStyle='#e1eee7';ctx.fillRect(85,440,880,570);ctx.fillStyle='#39785d';ctx.fillRect(175,550,190,335);ctx.fillStyle='#8fb79e';ctx.fillRect(430,650,190,235);ctx.fillStyle='#c1d9c7';ctx.fillRect(685,720,190,165);ctx.fillStyle='#253f32';ctx.font='26px sans-serif';ctx.fillText('Иллюстрация из исходного снимка',85,1060);ctx.fillStyle='#65796e';ctx.fillText('УЧЕБНЫЙ ДОКУМЕНТ',85,1310);ctx.fillText(String(i+1),510,1360);let photo=newCanvas(1350,1650),pc=photo.getContext('2d');pc.fillStyle='#4c5353';pc.fillRect(0,0,1350,1650);if(i===0){pc.translate(150,115);pc.transform(1,.058,-.055,1,0,0);pc.drawImage(c,0,0)}else if(i===1){for(let x=0;x<1050;x+=3){let bend=105*((x-525)/525)**2,shrink=1-.10*((x-525)/525)**2;pc.drawImage(c,x,0,Math.min(3,1050-x),1400,150+x,95+bend,Math.min(3,1050-x),1400*shrink)}let shade=pc.createLinearGradient(150,0,1200,0);shade.addColorStop(0,'rgba(0,0,0,.22)');shade.addColorStop(1,'rgba(0,0,0,0)');pc.fillStyle=shade;pc.fillRect(150,95,1050,1400)}else{pc.drawImage(c,150,115)}c.width=c.height=1;list.push(new File([await canvasBlob(photo)],'Пример-'+(i+1)+'.jpg',{type:'image/jpeg'}));photo.width=photo.height=1}await addFiles(list)}
 // OCR: Tesseract 6 LSTM worker, reused for every page.
 let tessPromise;
-function loadTesseract(){if(window.Tesseract)return Promise.resolve(window.Tesseract);if(tessPromise)return tessPromise;const load=src=>new Promise((res,rej)=>{let tag=document.createElement('script'),timer=setTimeout(()=>{tag.remove();rej(Error('Тайм-аут загрузки OCR'))},20000);tag.src=src;tag.onload=()=>{clearTimeout(timer);window.Tesseract?res(window.Tesseract):rej(Error('OCR-движок не загрузился'))};tag.onerror=()=>{clearTimeout(timer);tag.remove();rej(Error('Не удалось загрузить OCR'))};document.head.append(tag)});tessPromise=load('./ocr/tesseract.min.js').catch(()=>load('https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/tesseract.min.js')).catch(()=>load('https://unpkg.com/tesseract.js@7.0.0/dist/tesseract.min.js')).catch(e=>{tessPromise=null;throw e});return tessPromise}
+function loadTesseract(){if(window.Tesseract)return Promise.resolve(window.Tesseract);if(tessPromise)return tessPromise;const load=src=>new Promise((res,rej)=>{let tag=document.createElement('script'),timer=setTimeout(()=>{tag.remove();rej(Error('Тайм-аут загрузки OCR'))},20000);tag.src=src;tag.onload=()=>{clearTimeout(timer);window.Tesseract?res(window.Tesseract):rej(Error('OCR-движок не загрузился'))};tag.onerror=()=>{clearTimeout(timer);tag.remove();rej(Error('Не удалось загрузить OCR'))};document.head.append(tag)});tessPromise=load('./ocr/tesseract.min.js');
+ if(location.hostname!=='appassets.androidplatform.net')tessPromise=tessPromise.catch(()=>load('https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/tesseract.min.js')).catch(()=>load('https://unpkg.com/tesseract.js@7.0.0/dist/tesseract.min.js'));
+ tessPromise=tessPromise.catch(e=>{tessPromise=null;throw e});return tessPromise}
 function scriptInfo(str){let m={rus:(str.match(/\p{Script=Cyrillic}/gu)||[]).length,eng:(str.match(/\p{Script=Latin}/gu)||[]).length,heb:(str.match(/\p{Script=Hebrew}/gu)||[]).length,ara:(str.match(/\p{Script=Arabic}/gu)||[]).length,chi_sim:(str.match(/\p{Script=Han}/gu)||[]).length,jpn:(str.match(/[\p{Script=Hiragana}\p{Script=Katakana}]/gu)||[]).length,kor:(str.match(/\p{Script=Hangul}/gu)||[]).length};let count=Object.values(m).reduce((a,b)=>a+b,0),rank=Object.keys(m).sort((a,b)=>m[b]-m[a]),main=count?rank.filter(k=>m[k]>=Math.max(2,count*.12)):[];return {languages:main.length?main:['unknown'],dir:(m.heb+m.ara)>count*.5?'rtl':'ltr'}}
 const langNames={rus:'Русский',eng:'Latin / English',heb:'עברית',ara:'العربية',chi_sim:'中文',jpn:'日本語',kor:'한국어',unknown:'Не определён'};
 function bboxNorm(b,c){if(!b)return{x:0,y:0,w:1,h:1};return{x:Math.max(0,b.x0/c.width),y:Math.max(0,b.y0/c.height),w:Math.min(1,(b.x1-b.x0)/c.width),h:Math.min(1,(b.y1-b.y0)/c.height)}}
@@ -575,6 +736,7 @@ function storePage(s,c,jpeg){
   const prev=s.pdfPage,version=s.imageVersion,dirty=s.pdfDirty,oldThumb=s.thumb;
   // Replace the temporary camera preview with the exact page going into the PDF.
   // A failed preview must not prevent durable storage of the full-resolution page.
+  if(s.pdfOnly&&!prev)s.thumb='';
   if(c.getContext){
    let small;
    try{
@@ -885,19 +1047,19 @@ async function filePage(blob,name,key,max){
   return {count:images.length,rotation:n=>pageRotation(legacy.record.index.parts[n]),read:async n=>{if(!images[n])throw Error('Номер страницы вне диапазона');return images[n][1]}}
  }
  let viewerRun=0,viewerState=null;
+ const viewerMinZoom=.25,viewerMaxZoom=3;
  function releaseViewerCanvas(){const body=$('firstPageBody');for(const c of body.querySelectorAll('canvas'))c.width=c.height=1;body.replaceChildren()}
  function viewerControls(state){
-  const n=state?.count||0,p=state?.page||0;
+  const n=state?.count||0;
   $('viewerBar').hidden=!state;
-  $('viewerPage').value=n?p+1:'';
-  $('viewerPage').max=String(n||1);
-  $('viewerTotal').textContent=' / '+n;
-  $('viewerPrev').disabled=!n||p<=0;$('viewerNext').disabled=!n||p>=n-1;
-  $('viewerZoomOut').disabled=!n||state.zoom<=1;$('viewerZoomIn').disabled=!n||state.zoom>=3;
+  $('viewerZoomOut').disabled=!n||state.zoom<=viewerMinZoom;
+  $('viewerZoomIn').disabled=!n||state.zoom>=viewerMaxZoom;
   $('viewerZoomReset').textContent=Math.round((state?.zoom||1)*100)+'%';
   const blocked=!n||!!state?.saving||appendSession?.key===state?.key;
   const rot=$('viewerRotate'),del=$('viewerDelete'),undo=$('viewerUndo');if(rot)rot.disabled=blocked;if(del)del.disabled=blocked||n<=1;if(undo)undo.disabled=blocked||!state?.undo;
-  if(state?.saving){$('viewerPrev').disabled=$('viewerNext').disabled=$('viewerPage').disabled=true}else $('viewerPage').disabled=false;
+  $('viewerMove').disabled=blocked||n<=1;
+  $('viewerAdd').disabled=blocked;
+  $('viewerPages').disabled=$('viewerMore').disabled=!n||state.saving
  }
  function viewerLayout(reset=false){
   const s=viewerState,body=$('firstPageBody'),c=body.querySelector('canvas');
@@ -916,6 +1078,7 @@ async function filePage(blob,name,key,max){
    const blob=await s.read(s.page);if(token!==viewerRun||viewerState!==s)return;
    const canvas=await coverCanvas(blob,3508,s.rotation?.(s.page)||0);
    if(token!==viewerRun||viewerState!==s){canvas.width=canvas.height=1;return}
+   canvas.setAttribute('aria-label','Страница '+(s.page+1)+' из '+s.count);
    $('firstPageBody').append(canvas);$('viewerMessage').textContent='';viewerLayout(true)
   }catch(e){if(token===viewerRun)$('viewerMessage').textContent=e.message||'Не удалось открыть страницу'}
  }
@@ -1008,19 +1171,63 @@ async function filePage(blob,name,key,max){
   $('firstPageDialog').addEventListener('cancel',e=>{if(viewerState?.saving)e.preventDefault()});
   $('firstPageDialog').querySelector('form').addEventListener('submit',e=>{if(viewerState?.saving)e.preventDefault()});
 
-  $('viewerPrev').onclick=()=>viewerPage(viewerState.page-1);
-  $('viewerNext').onclick=()=>viewerPage(viewerState.page+1);
-  $('viewerPage').onchange=e=>{if(viewerState)viewerPage(Number(e.target.value)-1)};
-  $('viewerPage').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();e.target.blur()}};
-  function zoom(delta){if(!viewerState)return;viewerState.zoom=Math.max(1,Math.min(3,viewerState.zoom+delta));viewerLayout()}
-  $('viewerZoomIn').onclick=()=>zoom(.5);$('viewerZoomOut').onclick=()=>zoom(-.5);
+  const d=$('firstPageDialog'),body=$('firstPageBody');
+  function zoom(value,x,y){
+   const s=viewerState,c=body.querySelector('canvas');
+   if(!s||!c||!Number.isFinite(value))return;
+   const next=Math.max(viewerMinZoom,Math.min(viewerMaxZoom,Math.round(value*100)/100));
+   if(s.zoom===next)return;
+   // Anchor the point under the fingers, pointer or centre of the viewport.
+   const bounds=body.getBoundingClientRect(),before=c.getBoundingClientRect();
+   x??=bounds.left+bounds.width/2;y??=bounds.top+bounds.height/2;
+   const u=(x-before.left)/before.width,v=(y-before.top)/before.height;
+   s.zoom=next;viewerLayout();
+   const after=c.getBoundingClientRect();
+   body.scrollBy(after.left+u*after.width-x,after.top+v*after.height-y)
+  }
+  $('viewerZoomIn').onclick=()=>zoom(Math.floor(viewerState.zoom*4+1)/4);
+  $('viewerZoomOut').onclick=()=>zoom(Math.ceil(viewerState.zoom*4-1)/4);
   $('viewerZoomReset').onclick=()=>{if(viewerState){viewerState.zoom=1;viewerLayout(true)}};
-  const d=$('firstPageDialog'),body=$('firstPageBody');let touch=null;
-  body.addEventListener('touchstart',e=>{touch=e.touches.length===1&&viewerState?.zoom===1?[e.touches[0].clientX,e.touches[0].clientY]:null},{passive:true});
-  body.addEventListener('touchcancel',()=>touch=null,{passive:true});
-  body.addEventListener('touchend',e=>{if(!touch||!viewerState||viewerState.zoom!==1)return;const p=e.changedTouches[0],dx=p.clientX-touch[0],dy=p.clientY-touch[1];touch=null;if(Math.abs(dx)>55&&Math.abs(dx)>1.6*Math.abs(dy))viewerPage(viewerState.page+(dx<0?1:-1))},{passive:true});
-  d.addEventListener('keydown',e=>{if(!viewerState||e.target===$('viewerPage'))return;if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();viewerPage(viewerState.page+(e.key==='ArrowRight'?1:-1))}});
-  window.addEventListener('resize',()=>{if(d.open)viewerLayout()})
+  body.addEventListener('wheel',e=>{
+   if(!viewerState||!(e.ctrlKey||e.metaKey))return;
+   e.preventDefault();
+   zoom(viewerState.zoom*Math.exp(-e.deltaY*.003),e.clientX,e.clientY)
+  },{passive:false});
+  function turn(step){
+   const s=viewerState;if(!s||s.saving)return;
+   const page=s.page+(document.dir==='rtl'?-step:step);
+   if(page>=0&&page<s.count)viewerPage(page)
+  }
+  let swipe=null,pinch=null;
+  const distance=(a,b)=>Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY);
+  body.addEventListener('touchstart',e=>{
+   const [a,b]=e.touches;
+   swipe=e.touches.length===1&&viewerState?.zoom<=1?a:null;
+   pinch=e.touches.length===2&&viewerState?{zoom:viewerState.zoom,span:Math.max(1,distance(a,b))}:null
+  },{passive:true});
+  body.addEventListener('touchmove',e=>{
+   if(!pinch||e.touches.length!==2)return;
+   if(e.cancelable)e.preventDefault();
+   const [a,b]=e.touches;
+   zoom(pinch.zoom*distance(a,b)/pinch.span,(a.clientX+b.clientX)/2,(a.clientY+b.clientY)/2)
+  },{passive:false});
+  const endGesture=()=>{swipe=pinch=null};
+  body.addEventListener('touchcancel',endGesture,{passive:true});
+  d.addEventListener('close',endGesture);
+  body.addEventListener('touchend',e=>{
+   const start=swipe;endGesture();
+   if(!start||e.touches.length||!viewerState||viewerState.zoom>1)return;
+   const p=e.changedTouches[0],dx=p.clientX-start.clientX,dy=p.clientY-start.clientY;
+   if(Math.abs(dx)>55&&Math.abs(dx)>1.6*Math.abs(dy))turn(dx<0?1:-1)
+  },{passive:true});
+  d.addEventListener('keydown',e=>{
+   if(!viewerState||e.altKey||e.ctrlKey||e.metaKey)return;
+   if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();turn(e.key==='ArrowRight'?1:-1)}
+  });
+  // The status line and wrapped controls also change the available height.
+  const fitViewer=()=>{if(d.open)viewerLayout()};
+  if(typeof ResizeObserver==='function')new ResizeObserver(fitViewer).observe(body);
+  else window.addEventListener('resize',fitViewer)
  }
 
 let fileRenderId=0,coverObserver,coverQueue=Promise.resolve();
@@ -1059,11 +1266,19 @@ async function renderFiles(){
 
 function groupTextPages(pages){return pages.map(p=>{let merged=[];for(let b of p.blocks){if(b.excluded)continue;let last=merged[merged.length-1];if(last?.type==='text'&&b.type==='text'&&b.paragraphId&&b.paragraphId===last.paragraphId&&!last.noLayout&&!b.noLayout){last.text+=' '+b.text;last.uncertain=last.uncertain||b.uncertain}else merged.push({...b})}return {...p,blocks:merged}})}
 function progressExport(i,n){checkCancel();updateProgress(i,n,'Формирование документа')}
-async function exportFormat(format,fromCamera=false,automatic=false){if(!['pdf','docx','jpg','png'].includes(format))return toast('Этот формат экспорта больше не поддерживается.',true);if(cornerEdit)return toast('Заверши выбор четырёх углов или нажми «Отмена».',true);if(busy||adding||capturePending||cameraStream||updating||(cameraFinishing&&!fromCamera))return toast('Дождись сохранения снимков и закрой камеру.',true);if(!shots.length)return;if(shots.some(p=>p.spread?.uncertain)){switchTab('capture');return reviewFold()}if(appendSession&&format!=='pdf')return toast('Продолжение документа сохраняется только в PDF.');startBusy('Подготовка '+format.toUpperCase());try{let chosenName=null;if(!appendSession&&!automatic){const suggested=await uniqueName(projectId,timestampedName('scan.'+(['jpg','png'].includes(format)?'zip':format)));chosenName=await askDocumentName(suggested,'Сохранение документа',false);if(!chosenName)return;}while(running.size||shots.some(s=>s.state==='invalidating')){checkCancel();await new Promise(r=>setTimeout(r,50))}if(format==='docx')await recognizeForExport();let p=groupTextPages(allResults()),plan=imagePlan(),name=safeName(projectName);let blob,ext=format;if(format==='pdf'){blob=await finishDocument()}else if(format==='docx'){blob=await makeDOCX(p,figureCanvas,progressExport)}else{let files=[];for(let i=0;i<plan.length;i++){progressExport(i,plan.length);let q=plan[i],c=await pageCanvas(shots.find(s=>s.id===q.shotId),q.region,true);files.push(['page-'+String(i+1).padStart(4,'0')+'.'+format,await canvasBlob(c,format==='png'?'image/png':'image/jpeg')]);c.width=c.height=1}blob=await zipFiles(files);ext='zip';name+='-'+format}checkCancel();let saved=await deliver(blob,name+'.'+ext,format==='pdf',chosenName);if(format==='docx'&&docsRequested)await convertDoc(blob,saved);if(typeof revealSaved==='function')await revealSaved(saved).catch(()=>{});try{renderAll();switchTab('files')}catch(e){console.warn('Обновление списка',e)}toast('Файл сохранён: '+saved+(format==='pdf'?' · снимки освобождены':(format==='docx'&&p.some(x=>x.ocrError)?' · часть текста не распознана; оригиналы сохранены':'')))}catch(e){toast((format==='pdf'?'PDF не сохранён. Снимки остаются в пакете: ':'')+(e.message||String(e)),true)}finally{finishBusy()}}
-async function backup(){if(busy||capturePending||running.size||!shots.length)return toast('Нет снимков для резервной копии.');startBusy('Резервная копия');try{let files=[['project.json',JSON.stringify(meta())]];for(let i=0;i<shots.length;i++){checkCancel();let s=shots[i];updateProgress(i,shots.length,s.name);files.push(['originals/'+s.id+'.image',await dbGet('images',s.id)])}let blob=await zipFiles(files),name=await deliver(blob,safeName(projectName)+'.scanflow');downloadBlob(blob,name);toast('Резервная копия подготовлена.')}catch(e){toast(e.message,true)}finally{finishBusy()}}
-async function restore(file){if(appendSession)return toast('Сначала заверши или очисти текущий пакет.');if(busy||adding||capturePending||running.size||!file)return;startBusy('Открытие резервной копии',false);try{let map=await unzipStored(file),json=map.get('project.json');if(!json)throw Error('Нет данных проекта.');let m=JSON.parse(await json.text());if(!Array.isArray(m.shots)||m.shots.some(s=>typeof s.id!=='string'||!map.has('originals/'+s.id+'.image')))throw Error('Копия повреждена');if(m.shots.length>2*HARD_LIMIT||exposureCount(m.shots)>HARD_LIMIT)throw Error('В копии больше 300 снимков. Раздели пакет.');if(shots.length&&!confirm('Заменить текущий локальный проект резервной копией?'))return;let restored=[];for(let i=0;i<m.shots.length;i++){let s=m.shots[i],b=map.get('originals/'+s.id+'.image'),newId=uid(),f=new Blob([b],{type:s.type||'image/jpeg'});await dbPut('images',newId,f);restored.push(normalizeShot({...s,libraryFolder:typeof folder==='string'?folder:'',pdfPage:null,id:newId,imageVersion:0,state:'queued'}));updateProgress(i+1,m.shots.length,s.name)}const replaced=shots;shots=restored;batchLimit=exposureCount(m.shots)>BASE_LIMIT||m.batchLimit===HARD_LIMIT?HARD_LIMIT:BASE_LIMIT;projectId=uid();projectName=String(m.projectName||'Восстановленный проект');mode='single';settings={...settings,...m.settings,sortNumbers:false};settings.enhance='smart';cloudFolder=cloudHandle=null;driveRoot=null;driveDirs.clear();driveFiles.clear();cloudProvider='local';await dbDelete('meta','cloud');selected=shots[0]?.id??null;activeResult=null;applyUISettings();await saveCheckpoint();for(const old of replaced){await dbDelete('images',old.id);await deleteProcessed(old)}switchTab('capture');renderAll();toast('Проект восстановлен.')}catch(e){toast(e.message,true)}finally{finishBusy()}}
+async function exportFormat(format,fromCamera=false,automatic=false){if(!['pdf','docx','jpg','png'].includes(format))return toast('Этот формат экспорта больше не поддерживается.',true);if(cornerEdit)return toast('Заверши выбор четырёх углов или нажми «Отмена».',true);if(busy||adding||capturePending||cameraStream||updating||(cameraFinishing&&!fromCamera))return toast('Дождись сохранения снимков и закрой камеру.',true);if(!shots.length)return;if(shots.some(p=>p.spread?.uncertain)){switchTab('capture');return reviewFold()}if(appendSession&&format!=='pdf')return toast('Продолжение документа сохраняется только в PDF.');try{let chosenName=null;if(!appendSession&&!automatic){const suggested=await uniqueName(projectId,timestampedName('scan.'+(['jpg','png'].includes(format)?'zip':format)));chosenName=await askDocumentName(suggested,'Сохранение документа',false);if(!chosenName)return;}startBusy('Подготовка '+format.toUpperCase());while(running.size||shots.some(s=>s.state==='invalidating')){checkCancel();await new Promise(r=>setTimeout(r,50))}if(format==='docx')await recognizeForExport();let p=groupTextPages(allResults()),plan=imagePlan(),name=safeName(projectName);let blob,ext=format;if(format==='pdf'){blob=await finishDocument()}else if(format==='docx'){blob=await makeDOCX(p,figureCanvas,progressExport)}else{let files=[];for(let i=0;i<plan.length;i++){progressExport(i,plan.length);let q=plan[i],c=await pageCanvas(shots.find(s=>s.id===q.shotId),q.region,true);files.push(['page-'+String(i+1).padStart(4,'0')+'.'+format,await canvasBlob(c,format==='png'?'image/png':'image/jpeg')]);c.width=c.height=1}blob=await zipFiles(files);ext='zip';name+='-'+format}checkCancel();let saved=await deliver(blob,name+'.'+ext,format==='pdf',chosenName);if(format==='docx'&&docsRequested)await convertDoc(blob,saved);if(typeof revealSaved==='function')await revealSaved(saved).catch(()=>{});try{renderAll();switchTab('files')}catch(e){console.warn('Обновление списка',e)}toast('Файл сохранён: '+saved+(format==='pdf'?'':(format==='docx'&&p.some(x=>x.ocrError)?' · часть текста не распознана, проверь результат':'')))}catch(e){toast((format==='pdf'?'PDF не сохранён. Снимки остаются в пакете: ':'')+(e.message||String(e)),true)}finally{finishBusy()}}
+function backupKey(s){return s.pdfOnly?'pages/'+s.id+'.jpg':'originals/'+s.id+'.image'}
+async function backup(){if(shots.some(s=>s.pdfOnly&&(!s.pdfPage||s.pdfDirty)))return toast('Дождись записи страниц в PDF.');if(busy||capturePending||running.size||!shots.length)return toast('Нет снимков для резервной копии.');startBusy('Резервная копия');try{let files=[['project.json',JSON.stringify(meta())]];for(let i=0;i<shots.length;i++){checkCancel();let s=shots[i];updateProgress(i,shots.length,s.name);files.push([backupKey(s),await dbGet('images',s.pdfOnly?processedKey(s,regions(s)[0]):s.id)])}let blob=await zipFiles(files),name=await deliver(blob,safeName(projectName)+'.scanflow');downloadBlob(blob,name);toast('Резервная копия подготовлена.')}catch(e){toast(e.message,true)}finally{finishBusy()}}
+async function restore(file){if(appendSession)return toast('Сначала заверши или очисти текущий пакет.');if(busy||adding||capturePending||running.size||!file)return;startBusy('Открытие резервной копии',false);try{let map=await unzipStored(file),json=map.get('project.json');if(!json)throw Error('Нет данных проекта.');let m=JSON.parse(await json.text());if(!Array.isArray(m.shots)||m.shots.some(s=>typeof s.id!=='string'||!map.has(backupKey(s))||s.pdfOnly&&!s.pdfPage))throw Error('Копия повреждена');if(m.shots.length>2*HARD_LIMIT||exposureCount(m.shots)>HARD_LIMIT)throw Error('В копии больше 300 снимков. Раздели пакет.');if(shots.length&&!confirm('Заменить текущий локальный проект резервной копией?'))return;let restored=[];for(let i=0;i<m.shots.length;i++){let s=m.shots[i],b=map.get(backupKey(s)),newId=uid(),f=new Blob([b],{type:s.type||'image/jpeg'});const copy={...s,libraryFolder:typeof folder==='string'?folder:'',id:newId};
+ if(s.pdfOnly){
+  if(f.size!==s.pdfPage.size)throw Error('Копия повреждена');
+  await dbPut('images',processedKey(copy,regions(copy)[0]),f);restored.push(pageFromPDF(copy))
+ }else{
+  await dbPut('images',newId,f);restored.push(normalizeShot({...copy,pdfPage:null,imageVersion:0,state:'queued'}))
+ }
+ updateProgress(i+1,m.shots.length,s.name)}const replaced=shots;shots=restored;batchLimit=exposureCount(m.shots)>BASE_LIMIT||m.batchLimit===HARD_LIMIT?HARD_LIMIT:BASE_LIMIT;projectId=uid();projectName=String(m.projectName||'Восстановленный проект');mode='single';settings={...settings,...m.settings,sortNumbers:false};settings.enhance='smart';cloudFolder=cloudHandle=null;driveRoot=null;driveDirs.clear();driveFiles.clear();cloudProvider='local';await dbDelete('meta','cloud');selected=shots[0]?.id??null;activeResult=null;applyUISettings();await saveCheckpoint();for(const old of replaced){await dbDelete('images',old.id);await deleteProcessed(old)}switchTab('capture');renderAll();toast('Проект восстановлен.')}catch(e){toast(e.message,true)}finally{finishBusy()}}
 function applyUISettings(){$('projectName').value=projectName;for(let k of Object.keys(settings)){let el=$(k);if(!el)continue;if(el.type==='checkbox')el.checked=!!settings[k];else el.value=settings[k]}let radio=document.querySelector('[name="provider"][value="'+cloudProvider+'"]');if(radio)radio.checked=true}
-function bind(){qa('[data-tab]').forEach(b=>b.onclick=()=>switchTab(b.dataset.tab));$('cameraBtn').onclick=homeCamera;$('closeCamera').onclick=()=>{if(!cameraFinishing){$('cameraDialog').close();cameraStop()}};$('cameraDialog').addEventListener('cancel',e=>{if(cameraFinishing)e.preventDefault();else{e.preventDefault();$('closeCamera').click()}});$('cameraDialog').addEventListener('close',()=>{if(!$('cameraDialog').open&&cameraStream)cameraStop()});$('captureBtn').onclick=takePhoto;$('cameraDone').onclick=finishCameraPDF;$('nativeCamera').onclick=()=>{if(cameraFinishing||capturePending)return;$('cameraDialog').close();nativePending=true;cameraStop();pickNative()};$('importBtn').onclick=$('emptyImport').onclick=()=>$('fileInput').click();$('folderBtn').onclick=()=>$('folderInput').click();$('cameraInput').oncancel=()=>{nativePending=false;releaseEmptyAppend()};for(let id of ['fileInput','folderInput','cameraInput'])$(id).onchange=async e=>{let fs=Array.from(e.target.files);e.target.value='';if(id==='cameraInput')nativePending=false;await addFiles(fs,false,(id==='cameraInput'||$('cameraDialog').open)?captureOptions():mode);if(id==='cameraInput')await releaseEmptyAppend()};$('dropzone').ondragover=e=>{e.preventDefault();$('dropzone').classList.add('drag')};$('dropzone').ondragleave=()=>$('dropzone').classList.remove('drag');$('dropzone').ondrop=e=>{e.preventDefault();$('dropzone').classList.remove('drag');if(e.dataTransfer.files.length)addFiles(e.dataTransfer.files)};$('demoBtn').onclick=demo;$('clearBtn').onclick=clearProject;$('deleteBtn').onclick=deleteShot;$('rotateBtn').onclick=()=>{let s=getShot();if(!s||busy||s.state==='processing')return;s.rotation=(s.rotation+90)%360;s.manualRotation=true;for(let key of ['corners','savedCorners'])if(s[key]){s[key]=s[key].map(([x,y])=>[1-y,x]);s[key].unshift(s[key].pop())}for(const key of ['manualBoundary','savedBoundary'])if(s[key])rotateBoundary(s[key]);cornerEdit=null;invalidate(s);renderAll();scheduleSave()};$('projectName').oninput=e=>{projectName=e.target.value||'Новый документ';renderMeta();scheduleSave()};for(let k of Object.keys(settings)){$(k).onchange=e=>{settings[k]=e.target.type==='checkbox'?e.target.checked:e.target.value;if(k==='enhance'){for(let s of shots)invalidate(s)}if(k==='filterHeaders')applyFilters();if(k==='direction'){for(let s of shots)if(s.results?.length===2){s.results=orderBook(s,s.results.slice().sort((a,b)=>a.region.x-b.region.x));}}scheduleSave();renderMeta();if(tab==='review')renderReview()}};$('processBtn').onclick=$('quickProcess').onclick=()=>exportFormat('pdf');$('cancelBtn').onclick=()=>{cancelled=true;$('cancelBtn').disabled=true;$('progressText').textContent='Остановка после текущего шага…'};$('helpBtn').onclick=()=>$('helpDialog').showModal();$('closeHelp').onclick=$('closeHelp2').onclick=()=>$('helpDialog').close();$('storageBtn').onclick=()=>{document.querySelector('[name="provider"][value="'+cloudProvider+'"]').checked=true;$('storageDialog').showModal();loadGIS().catch(()=>{})};$('closeStorage').onclick=()=>$('storageDialog').close();$('chooseCloud').onclick=configureCloud;$('backupBtn').onclick=backup;$('restoreBtn').onclick=()=>$('restoreInput').click();$('restoreInput').onchange=e=>{let f=e.target.files[0];e.target.value='';restore(f)};qa('[data-export]').forEach(b=>b.onclick=()=>exportFormat(b.dataset.export));$('addText').onclick=()=>{let p=getResult();if(p){p.blocks.push({id:uid(),type:'text',text:'',box:{x:0,y:1,w:1,h:0},excluded:false});scheduleSave();renderBlocks(p)}};$('markFigure').onclick=()=>{marking=!marking;$('markFigure').textContent=marking?'Отменить выделение':'＋ Выделить рисунок';$('regionHint').textContent=marking?'Протяни рамку по исходной странице.':'Выдели область вручную при необходимости.'};let cv=$('resultCanvas');cv.onpointerdown=e=>{if(!marking)return;cv.setPointerCapture(e.pointerId);dragStart=point(e);displaySelection({x:dragStart.x,y:dragStart.y,w:0,h:0})};cv.onpointermove=e=>{if(dragStart)displaySelection(selectionBox(dragStart,point(e)))};cv.onpointercancel=()=>{dragStart=null;show($('selectionRect'),false)};cv.onpointerup=e=>{if(!dragStart)return;let b=selectionBox(dragStart,point(e));dragStart=null;show($('selectionRect'),false);if(b.w>.02&&b.h>.02){let p=getResult(),block={id:uid(),type:'image',box:b,excluded:false};let at=p.blocks.findIndex(x=>x.box.y>b.y);p.blocks.splice(at<0?p.blocks.length:at,0,block);marking=false;$('markFigure').textContent='＋ Выделить рисунок';$('regionHint').textContent='Иллюстрация добавлена. Можно переместить её в списке.';scheduleSave();renderBlocks(p)}};$('aiRepairBtn').onclick=aiRepair}
+function bind(){qa('[data-tab]').forEach(b=>b.onclick=()=>switchTab(b.dataset.tab));$('cameraBtn').onclick=homeCamera;$('closeCamera').onclick=()=>{if(!cameraFinishing){$('cameraDialog').close();cameraStop()}};$('cameraDialog').addEventListener('cancel',e=>{if(cameraFinishing)e.preventDefault();else{e.preventDefault();$('closeCamera').click()}});$('cameraDialog').addEventListener('close',()=>{if(!$('cameraDialog').open&&cameraStream)cameraStop()});$('captureBtn').onclick=takePhoto;$('cameraDone').onclick=finishCameraPDF;$('nativeCamera').onclick=()=>{if(cameraFinishing||capturePending)return;$('cameraDialog').close();nativePending=true;cameraStop();pickNative()};$('importBtn').onclick=$('emptyImport').onclick=()=>$('fileInput').click();$('folderBtn').onclick=()=>$('folderInput').click();$('cameraInput').oncancel=()=>{nativePending=false;releaseEmptyAppend()};for(let id of ['fileInput','folderInput','cameraInput'])$(id).onchange=async e=>{let fs=Array.from(e.target.files);e.target.value='';if(id==='cameraInput')nativePending=false;await addFiles(fs,false,id==='cameraInput'?{...captureOptions(),fromCamera:true}:$('cameraDialog').open?captureOptions():mode);if(id==='cameraInput')await releaseEmptyAppend()};$('dropzone').ondragover=e=>{e.preventDefault();$('dropzone').classList.add('drag')};$('dropzone').ondragleave=()=>$('dropzone').classList.remove('drag');$('dropzone').ondrop=e=>{e.preventDefault();$('dropzone').classList.remove('drag');if(e.dataTransfer.files.length)addFiles(e.dataTransfer.files)};$('demoBtn').onclick=demo;$('clearBtn').onclick=clearProject;$('deleteBtn').onclick=deleteShot;$('rotateBtn').onclick=()=>{let s=getShot();if(!s||busy||s.state==='processing')return;s.rotation=(s.rotation+90)%360;s.manualRotation=true;for(let key of ['corners','savedCorners'])if(s[key]){s[key]=s[key].map(([x,y])=>[1-y,x]);s[key].unshift(s[key].pop())}for(const key of ['manualBoundary','savedBoundary'])if(s[key])rotateBoundary(s[key]);cornerEdit=null;invalidate(s);renderAll();scheduleSave()};$('projectName').oninput=e=>{projectName=e.target.value||'Новый документ';renderMeta();scheduleSave()};for(let k of Object.keys(settings)){$(k).onchange=e=>{settings[k]=e.target.type==='checkbox'?e.target.checked:e.target.value;if(k==='enhance'){for(let s of shots)invalidate(s)}if(k==='filterHeaders')applyFilters();if(k==='direction'){for(let s of shots)if(s.results?.length===2){s.results=orderBook(s,s.results.slice().sort((a,b)=>a.region.x-b.region.x));}}scheduleSave();renderMeta();if(tab==='review')renderReview()}};$('processBtn').onclick=$('quickProcess').onclick=()=>exportFormat('pdf');$('cancelBtn').onclick=()=>{cancelled=true;$('cancelBtn').disabled=true;$('progressText').textContent='Остановка после текущего шага…'};$('helpBtn').onclick=()=>$('helpDialog').showModal();$('closeHelp').onclick=$('closeHelp2').onclick=()=>$('helpDialog').close();$('storageBtn').onclick=()=>{document.querySelector('[name="provider"][value="'+cloudProvider+'"]').checked=true;$('storageDialog').showModal();loadGIS().catch(()=>{})};$('closeStorage').onclick=()=>$('storageDialog').close();$('chooseCloud').onclick=configureCloud;$('backupBtn').onclick=backup;$('restoreBtn').onclick=()=>$('restoreInput').click();$('restoreInput').onchange=e=>{let f=e.target.files[0];e.target.value='';restore(f)};qa('[data-export]').forEach(b=>b.onclick=()=>exportFormat(b.dataset.export));$('addText').onclick=()=>{let p=getResult();if(p){p.blocks.push({id:uid(),type:'text',text:'',box:{x:0,y:1,w:1,h:0},excluded:false});scheduleSave();renderBlocks(p)}};$('markFigure').onclick=()=>{marking=!marking;$('markFigure').textContent=marking?'Отменить выделение':'＋ Выделить рисунок';$('regionHint').textContent=marking?'Протяни рамку по исходной странице.':'Выдели область вручную при необходимости.'};let cv=$('resultCanvas');cv.onpointerdown=e=>{if(!marking)return;cv.setPointerCapture(e.pointerId);dragStart=point(e);displaySelection({x:dragStart.x,y:dragStart.y,w:0,h:0})};cv.onpointermove=e=>{if(dragStart)displaySelection(selectionBox(dragStart,point(e)))};cv.onpointercancel=()=>{dragStart=null;show($('selectionRect'),false)};cv.onpointerup=e=>{if(!dragStart)return;let b=selectionBox(dragStart,point(e));dragStart=null;show($('selectionRect'),false);if(b.w>.02&&b.h>.02){let p=getResult(),block={id:uid(),type:'image',box:b,excluded:false};let at=p.blocks.findIndex(x=>x.box.y>b.y);p.blocks.splice(at<0?p.blocks.length:at,0,block);marking=false;$('markFigure').textContent='＋ Выделить рисунок';$('regionHint').textContent='Иллюстрация добавлена. Можно переместить её в списке.';scheduleSave();renderBlocks(p)}};$('aiRepairBtn').onclick=aiRepair}
 function move(d){toast("Порядок съёмки зафиксирован.")}
 // Persistent capture queue and conservative resource control.
 const BASE_LIMIT=200, HARD_LIMIT=300, MB=1024*1024, running=new Map();
@@ -1101,11 +1316,11 @@ async function autoSaveAvailable(){
  // A smaller processing buffer may permit the remaining pages to be committed.
  paused=true;await writing;
  try{await saveCheckpoint()}catch{}
- switchTab('files');resourceNotice('Автосохранение доступно в настройках. Необработанные оригиналы сохранены для продолжения.');autoSaveReason=''
+ switchTab('files');resourceNotice('Готовые страницы доступны в черновике PDF. Не закрывай приложение до обработки остальных страниц.');autoSaveReason=''
 }
 function concurrency(){if(lightMode)return 1;let ram=navigator.deviceMemory||0,cores=navigator.hardwareConcurrency||1;return ram>=8&&cores>=6?2:1}
 async function persistQueue(){await dbPut('meta','project',meta());$('saveStatus').textContent='Сохранено на устройстве'}
-async function runShot(s){try{s.edgeUncertain=false;for(let r of regions(s)){let c=await pageCanvas(s,r,true,lightMode?1600:2600);try{await storePage(s,c,await canvasBlob(c,'image/jpeg',.92))}finally{c.width=c.height=1}}s.imageVersion=361;s.state=s.ocrState==='error'?'error':'done';s.error=s.ocrState==='error'?s.error:'';await persistQueue();if(cloudProvider==='gdrive'&&driveMode==='api')enqueueCloud(s);else if(cloudFolder){for(let [i,r] of regions(s).entries()){let b=await dbGet('images',processedKey(s,r));if(b)writeCloudFile(shotName(s,i),b,'processed').catch(()=>{})}}}catch(e){s.error=String(e?.message||e||'Не удалось обработать страницу');if(processingBlocked||e?.name==='QuotaExceededError'){s.state='queued';paused=true;requestAutoSave('processing');resourceNotice('Обработка изображений приостановлена. Оригиналы сохранены. Освободи место или выбери облегчённый режим.')}else{s.state='error';resourceNotice('Обработка изображения не выполнена: '+s.name+'. Оригинал сохранён.')}await persistQueue().catch(()=>{})}finally{running.delete(s.id);renderMeta();if(!cameraStream){renderGrid();if(selected===s.id&&!cornerEdit)renderPreview()}if(tab==='review')updateResultList();pump()}}
+async function runShot(s){try{s.edgeUncertain=false;for(let r of regions(s)){let c=await pageCanvas(s,r,true,lightMode?1600:2600);try{await storePage(s,c,await canvasBlob(c,'image/jpeg',.92))}finally{c.width=c.height=1}}s.imageVersion=361;s.state=s.ocrState==='error'?'error':'done';s.error=s.ocrState==='error'?s.error:'';await persistQueue();if(cloudProvider==='gdrive'&&driveMode==='api')enqueueCloud(s);else if(cloudFolder&&!s.pdfOnly){for(let [i,r] of regions(s).entries()){let b=await dbGet('images',processedKey(s,r));if(b)writeCloudFile(shotName(s,i),b,'processed').catch(()=>{})}}}catch(e){s.error=String(e?.message||e||'Не удалось обработать страницу');if(processingBlocked||e?.name==='QuotaExceededError'){s.state='queued';paused=true;requestAutoSave('processing');resourceNotice('Обработка приостановлена. Не закрывай приложение. Освободи место или выбери облегчённый режим.')}else{s.state='error';resourceNotice('Не удалось обработать '+s.name+'. Повтори обработку до закрытия приложения.')}await persistQueue().catch(()=>{})}finally{dropScanPreview(s);running.delete(s.id);if(s.pdfOnly)trimCameraFrames();renderMeta();if(!cameraStream){renderGrid();if(selected===s.id&&!cornerEdit)renderPreview()}if(tab==='review')updateResultList();pump()}}
 function canProcessPage(){
  return db&&!busy&&!paused&&!cameraFinishing&&!updating&&
   running.size<((cameraStream||$('cameraDialog')?.open)?1:concurrency())
@@ -1128,7 +1343,7 @@ async function pump(){
 }
 function shotName(s,i){return 'shot-'+s.id+'-'+String(i+1)+'.jpg'}
 const originalRenderMeta=renderMeta;
-renderMeta=function(){originalRenderMeta();$('cameraTitle').textContent=appendSession?'Добавление в '+exportName(appendSession.key):'Камера';const ap=$('appendStatus');if(ap){ap.hidden=!appendSession;ap.textContent=appendSession?'Продолжение: '+exportName(appendSession.key)+' · прежних страниц: '+appendSession.pages.length:'';}displayDraft();$('cameraReview').disabled=busy||cameraFinishing||(!shots.length&&!capturePending);let ready=shots.filter(s=>s.state==='done').length,waiting=shots.filter(s=>s.state==='queued').length,errors=shots.filter(s=>s.state==='error').length;$('batchInfo').textContent=shots.length+' / '+batchLimit+' снимков';show($('extendBatch'),exposureCount()>=BASE_LIMIT&&batchLimit===BASE_LIMIT);show($('saveExisting'),resourceBlocked||processingBlocked||exposureCount()>=batchLimit);show($('lightOCR'),processingBlocked||paused);show($('reshootBtn'),!!getShot()&&getShot().state==='error');show($('keepOriginalBtn'),!!getShot()&&getShot().state==='error');let uncertain=shots.filter(s=>s.edgeUncertain&&!s.fullFrame&&s.state==='done');show($('reviewEdges'),!!uncertain.length);$('reviewEdges').textContent='Проверить границы ('+uncertain.length+')';$('reviewEdges').disabled=busy;$('queueStatus').textContent='Готово '+ready+' · в очереди '+waiting+' · обработка '+running.size+' · ошибки '+errors+' · облако ожидает '+cloudPending+(paused?' · пауза':'');$('pauseQueue').textContent=paused?'Продолжить / повторить':'Пауза после текущих';$('lightOCR').textContent='Облегчённая обработка';$('pauseQueue').disabled=busy;$('processBtn').textContent='Сохранить PDF';$('quickProcess').textContent='Сохранить PDF';for(let id of ['cameraBtn','importBtn','folderBtn','emptyImport','demoBtn'])$(id).disabled=busy||capturePending>0||exposureCount()>=batchLimit||resourceBlocked;for(let k of Object.keys(settings))$(k).disabled=busy||running.size>0;$('clearBtn').disabled=busy||adding||capturePending>0||running.size>0||(!shots.length&&!appendSession);$('restoreBtn').disabled=busy||capturePending>0||running.size>0;$('backupBtn').disabled=busy||capturePending>0||running.size>0;qa('[data-export]').forEach(b=>{b.disabled=busy||adding||capturePending>0||!shots.length});$('processBtn').disabled=$('quickProcess').disabled=busy||adding||capturePending>0||!shots.length;$('cameraCount').textContent=shots.length+' сохранено'+(capturePending?' · '+capturePending+' сохраняется':'');$('cameraDone').disabled=busy||cameraFinishing||updating||(!shots.length&&!capturePending);$('cameraDone').innerHTML=cameraFinishing?'Сохранение…':'Готово <small>Сохранить PDF</small>';$('closeCamera').disabled=cameraFinishing;if(typeof studioMeta==='function')studioMeta();if(cameraStream)$('captureBtn').disabled=busy||cameraFinishing||updating||!$('cameraVideo').videoWidth||exposureCount()+capturePending>=batchLimit||resourceBlocked||capturePending>=2;};
+renderMeta=function(){originalRenderMeta();$('cameraTitle').textContent=appendSession?'Добавление в '+exportName(appendSession.key):'Камера';const ap=$('appendStatus');if(ap){ap.hidden=!appendSession;ap.textContent=appendSession?'Продолжение: '+exportName(appendSession.key)+' · прежних страниц: '+appendSession.pages.length:'';}displayDraft();$('cameraReview').disabled=busy||cameraFinishing||(!shots.length&&!capturePending);let ready=shots.filter(s=>s.state==='done').length,waiting=shots.filter(s=>s.state==='queued').length,errors=shots.filter(s=>s.state==='error').length;$('batchInfo').textContent=shots.length+' / '+batchLimit+' снимков';show($('extendBatch'),exposureCount()>=BASE_LIMIT&&batchLimit===BASE_LIMIT);show($('saveExisting'),resourceBlocked||processingBlocked||exposureCount()>=batchLimit);show($('lightOCR'),processingBlocked||paused);show($('reshootBtn'),!!getShot()&&getShot().state==='error');show($('keepOriginalBtn'),!!getShot()&&!getShot().pdfOnly&&getShot().state==='error');let uncertain=shots.filter(s=>s.edgeUncertain&&!s.fullFrame&&s.state==='done');show($('reviewEdges'),!!uncertain.length);$('reviewEdges').textContent='Проверить границы ('+uncertain.length+')';$('reviewEdges').disabled=busy;$('queueStatus').textContent='Готово '+ready+' · в очереди '+waiting+' · обработка '+running.size+' · ошибки '+errors+' · облако ожидает '+cloudPending+(paused?' · пауза':'');$('pauseQueue').textContent=paused?'Продолжить / повторить':'Пауза после текущих';$('lightOCR').textContent='Облегчённая обработка';$('pauseQueue').disabled=busy;$('processBtn').textContent='Сохранить PDF';$('quickProcess').textContent='Сохранить PDF';for(let id of ['cameraBtn','importBtn','folderBtn','emptyImport','demoBtn'])$(id).disabled=busy||capturePending>0||exposureCount()>=batchLimit||resourceBlocked;for(let k of Object.keys(settings))$(k).disabled=busy||running.size>0;$('clearBtn').disabled=busy||adding||capturePending>0||running.size>0||(!shots.length&&!appendSession);$('restoreBtn').disabled=busy||capturePending>0||running.size>0;$('backupBtn').disabled=busy||capturePending>0||running.size>0;qa('[data-export]').forEach(b=>{b.disabled=busy||adding||capturePending>0||!shots.length});$('processBtn').disabled=$('quickProcess').disabled=busy||adding||capturePending>0||!shots.length;$('cameraCount').textContent=shots.length+' сохранено'+(capturePending?' · '+capturePending+' сохраняется':'');$('cameraDone').disabled=busy||cameraFinishing||updating||(!shots.length&&!capturePending);$('cameraDone').innerHTML=cameraFinishing?'Сохранение…':'Готово <small>Сохранить PDF</small>';$('closeCamera').disabled=cameraFinishing;if(typeof studioMeta==='function')studioMeta();if(cameraStream)$('captureBtn').disabled=busy||cameraFinishing||updating||!$('cameraVideo').videoWidth||exposureCount()+capturePending>=batchLimit||resourceBlocked||cameraBacklogFull()||capturePending>=2;};
 function downloadBlob(blob,name){let url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000)}
 // Drive OAuth: public web client ID only, no client secret; token in memory.
 function loadGIS(){if(window.google?.accounts?.oauth2)return Promise.resolve();return new Promise((resolve,reject)=>{let el=document.createElement('script');el.src='https://accounts.google.com/gsi/client';el.onload=resolve;el.onerror=()=>reject(Error('Не удалось загрузить Google Identity Services'));document.head.append(el)})}
@@ -1139,7 +1354,7 @@ function qesc(s){return String(s).replace(/\\/g,'\\\\').replace(/'/g,"\\'")}
 async function driveFolder(name,parent){let found=await driveList(`trashed = false and mimeType = 'application/vnd.google-apps.folder' and name = '${qesc(name)}' and '${qesc(parent)}' in parents`);if(found.length)return found[0].id;let r=await driveFetch(DRIVE+'?fields=id',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,mimeType:'application/vnd.google-apps.folder',parents:[parent]})});return (await r.json()).id}
 async function driveDirectory(sub,pid=projectId){let rootKey=pid+':',root=driveDirs.get(rootKey);if(!root){let parent=$('driveParent').value.trim()||'root';root=await driveFolder('ScanFlow-'+pid.slice(0,8),parent);driveDirs.set(rootKey,root)}if(pid===projectId)driveRoot=root;if(!sub)return root;let k=pid+':'+sub;if(!driveDirs.has(k))driveDirs.set(k,await driveFolder(sub,root));return driveDirs.get(k)}
 async function driveWrite(name,blob,sub='',pid=projectId){let parent=await driveDirectory(sub,pid),key=parent+'/'+name,id=driveFiles.get(key);if(!id){let found=await driveList(`trashed = false and name = '${qesc(name)}' and '${qesc(parent)}' in parents`);id=found[0]?.id}let type=blob.type||'application/octet-stream',metadata=id?{name}:{name,parents:[parent]},url='https://www.googleapis.com/upload/drive/v3/files'+(id?'/'+encodeURIComponent(id):'')+'?uploadType=resumable&fields=id';let start=await driveFetch(url,{method:id?'PATCH':'POST',headers:{'Content-Type':'application/json','X-Upload-Content-Type':type,'X-Upload-Content-Length':String(blob.size)},body:JSON.stringify(metadata)}),location=start.headers.get('Location');if(!location||!location.startsWith('https://www.googleapis.com/'))throw Error('Drive не вернул адрес загрузки');let result=await driveFetch(location,{method:'PUT',headers:{'Content-Type':type},body:blob});let data=await result.json();if(!data.id)throw Error('Drive не подтвердил запись');driveFiles.set(key,data.id);return data.id}
-function enqueueCloud(s){cloudPending++;let pid=projectId;cloudTail=cloudTail.catch(()=>{}).then(async()=>{if(pid!==projectId||cloudProvider!=='gdrive'||!shots.includes(s))return;await retryDrive(async()=>{if(pid!==projectId||cloudProvider!=='gdrive'||!shots.includes(s))return;let f=await dbGet('images',s.id);if(f)await driveWrite(cloudImageName(s),f,'originals',pid);for(let [i,r] of regions(s).entries()){let b=await dbGet('images',processedKey(s,r));if(b)await driveWrite(shotName(s,i),b,'processed',pid)}if(pid===projectId)await driveWrite('project.json',new Blob([JSON.stringify(meta())],{type:'application/json'}),'',pid);s.cloudError='';});}).catch(e=>{s.cloudError=String(e.message||e);$('cloudStatus').textContent='Не синхронизировано: '+s.cloudError;show($('resourceWarning'),true);$('resourceWarning').textContent='Google Drive: '+s.cloudError+'. Локальные копии сохранены; подключи Drive и повтори синхронизацию.'}).finally(()=>{cloudPending--;renderMeta()});renderMeta();return cloudTail}
+function enqueueCloud(s){if(s.pdfOnly)return;cloudPending++;let pid=projectId;cloudTail=cloudTail.catch(()=>{}).then(async()=>{if(pid!==projectId||cloudProvider!=='gdrive'||!shots.includes(s))return;await retryDrive(async()=>{if(pid!==projectId||cloudProvider!=='gdrive'||!shots.includes(s))return;let f=await dbGet('images',s.id);if(f)await driveWrite(cloudImageName(s),f,'originals',pid);for(let [i,r] of regions(s).entries()){let b=await dbGet('images',processedKey(s,r));if(b)await driveWrite(shotName(s,i),b,'processed',pid)}if(pid===projectId)await driveWrite('project.json',new Blob([JSON.stringify(meta())],{type:'application/json'}),'',pid);s.cloudError='';});}).catch(e=>{s.cloudError=String(e.message||e);$('cloudStatus').textContent='Не синхронизировано: '+s.cloudError;show($('resourceWarning'),true);$('resourceWarning').textContent='Google Drive: '+s.cloudError+'. Локальные копии сохранены; подключи Drive и повтори синхронизацию.'}).finally(()=>{cloudPending--;renderMeta()});renderMeta();return cloudTail}
 async function connectDrive(){let client=$('driveClientId').value.trim();if(!/^[\w.-]+\.apps\.googleusercontent\.com$/.test(client))return resourceNotice('Укажи OAuth Client ID веб-приложения Google. Инструкция в README.');try{await loadGIS();driveClient=google.accounts.oauth2.initTokenClient({client_id:client,scope:'https://www.googleapis.com/auth/drive.file',callback:async r=>{if(r.error||!r.access_token)return resourceNotice('Авторизация Google не завершена: '+(r.error||'нет токена'));driveToken=r.access_token;driveExpiry=Date.now()+Number(r.expires_in||3600)*1000-60000;driveRoot=null;driveDirs.clear();driveFiles.clear();try{await retryDrive(()=>driveDirectory(''));cloudProvider='gdrive';driveMode='api';cloudFolder=cloudHandle=null;await dbDelete('meta','cloud').catch(()=>{});await dbPut('meta','driveConfig',{client,parent:$('driveParent').value.trim()});await persistQueue();$('storageInfo').textContent='Google Drive API · подключён';$('cloudStatus').textContent='Папка создана: '+driveRoot;$('storageDialog').close();for(let s of shots)enqueueCloud(s);syncExports();toast('Google Drive подключён. Синхронизация запущена.')}catch(e){driveToken=null;resourceNotice('Не удалось создать папку: '+e.message+'. Проверь права или оставь поле родительской папки пустым.')}},error_callback:e=>resourceNotice('Google OAuth: '+(e.type||'ошибка'))});driveClient.requestAccessToken({prompt:'consent'})}catch(e){resourceNotice(e.message)}}
 function syncExports(only=null){cloudPending++;cloudTail=cloudTail.catch(()=>{}).then(async()=>{if(cloudProvider!=='gdrive')return;for(let key of only||await localExportKeys()){let blob=await readSavedExport(key);if(!blob)continue;let pid=key.split(':')[1],name=exportName(key);try{await retryDrive(()=>{if(cloudProvider!=='gdrive')throw Error('Drive отключён');return driveWrite(name,blob,'exports',pid)})}catch(e){resourceNotice('Экспорт '+name+' не синхронизирован: '+e.message+'; локальная копия сохранена.')}}}).catch(e=>resourceNotice('Экспорт не синхронизирован: '+e.message)).finally(()=>{cloudPending--;renderMeta()});return cloudTail}
 async function localExportKeys(){return new Promise((resolve,reject)=>{let r=db.transaction('images','readonly').objectStore('images').getAllKeys();r.onsuccess=()=>resolve(r.result.filter(k=>typeof k==='string'&&k.startsWith('export:')));r.onerror=()=>reject(r.error)})}
@@ -1155,10 +1370,10 @@ function fallbackResults(s,reason){return orderBook(s,regions(s).map(r=>fallback
 function preserveUncertain(blocks,data){let text=blocks.filter(b=>b.type==='text');if(!text.length||((data.confidence||0)<25&&text.every(b=>b.confidence<35)))return [{id:uid(),type:'image',box:{x:0,y:0,w:1,h:1},uncertain:true,excluded:false}];return blocks.map(b=>{if(b.type!=='text')return b;let bad=/[�\p{Co}]/u.test(b.text),conf=b.confidence??data.confidence??0;if(b.noLayout)return {...b,uncertain:conf<75||bad};if(conf<35||bad)return {...b,type:'image',uncertain:true,excluded:false,ocrCandidate:b.text};return {...b,uncertain:conf<75}})}
 async function checkProcessing(){let free=await estimateSpace();let need=(lightMode?20:64)*MB*(running.size+1);let ram=navigator.deviceMemory||0;if(!lightMode&&((free!==null&&free<need+reserveBytes())||(ram>0&&ram<2))){lightMode=true;need=20*MB*(running.size+1)}if((free!==null&&free<Math.max(8*MB,reserveBytes(0)))||(!lightMode&&ram>0&&ram<2)){processingBlocked=true;requestAutoSave('processing');resourceNotice('Не хватает ресурсов для обработки. Оригиналы остаются в очереди. Закрой другие приложения, включи облегчённую обработку (1600 px, один процесс) или сохрани пакет и освободи место.');return false}processingBlocked=false;return true}
 async function extendBatch(){if(batchLimit!==BASE_LIMIT||exposureCount()<BASE_LIMIT)return;let free=await estimateSpace(),avg=shots.reduce((n,s)=>n+s.size,0)/Math.max(1,exposureCount()),need=Math.max(100*MB,avg*100*3)+128*MB;let ram=navigator.deviceMemory||0,cores=navigator.hardwareConcurrency||0;if(free===null||free<need||ram<4||cores<4||processingBlocked||resourceBlocked){resourceNotice('Расширение не подтверждено: необходимо примерно '+fileBytes(need)+' свободной квоты и достаточные ресурсы. Сохрани пакет и начни следующий.');return false}if(!confirm('Ресурсы по доступным оценкам достаточны. Добавить ещё 100 снимков?'))return false;batchLimit=HARD_LIMIT;await persistQueue();renderMeta();return true}
-async function replaceShot(id,f){let i=shots.findIndex(s=>s.id===id),old=shots[i];if(!old||old.state==='processing'||adding||capturePending||busy)return;if(!await checkSpace(f.size*2+4*MB))return;adding=true;let newId=uid(),c;try{c=drawScaled(await loadImage(f),300);await dbPut('images',newId,f);let fresh={...old,pdfPage:null,id:newId,name:f.name||old.name,size:f.size,type:f.type||'image/jpeg',thumb:c.toDataURL('image/jpeg',.7),rotation:0,savedCorners:null,corners:null,manualBoundary:null,savedBoundary:null,fullFrame:false,geometry:null,edgeUncertain:false,results:[],imageVersion:0,ocrGeometry:0,ocrState:null,state:'queued',error:''};shots[i]=fresh;try{await saveCheckpoint()}catch(e){shots[i]=old;await dbDelete('images',newId).catch(()=>{});throw e}selected=newId;activeResult=null;await dbDelete('images',id).catch(()=>{});await deleteProcessed(old);if(cloudProvider==='gdrive'&&driveMode==='api')enqueueCloud(fresh);toast('Снимок заменён без изменения номера.')}catch(e){resourceNotice('Пересъёмка не сохранена: '+e.message)}finally{if(c)c.width=c.height=1;adding=false;renderAll();pump()}}
+async function replaceShot(id,f){let i=shots.findIndex(s=>s.id===id),old=shots[i];if(!old||old.state==='processing'||adding||capturePending||busy)return;if(!await checkSpace(f.size*2+4*MB))return;adding=true;let newId=uid(),c;try{c=drawScaled(await loadImage(f),300);if(!old.pdfOnly)await dbPut('images',newId,f);let fresh={...old,pdfPage:null,id:newId,name:f.name||old.name,size:f.size,type:f.type||'image/jpeg',thumb:c.toDataURL('image/jpeg',.7),rotation:0,savedCorners:null,corners:null,manualBoundary:null,savedBoundary:null,fullFrame:false,geometry:null,edgeUncertain:false,results:[],imageVersion:0,ocrGeometry:0,ocrState:null,state:'queued',error:''};if(old.pdfOnly)cameraFrames.set(fresh,f);shots[i]=fresh;try{await saveCheckpoint()}catch(e){shots[i]=old;await dbDelete('images',newId).catch(()=>{});throw e}selected=newId;activeResult=null;await dbDelete('images',id).catch(()=>{});await deleteProcessed(old);if(cloudProvider==='gdrive'&&driveMode==='api')enqueueCloud(fresh);toast('Снимок заменён без изменения номера.')}catch(e){resourceNotice('Пересъёмка не сохранена: '+e.message)}finally{if(c)c.width=c.height=1;adding=false;renderAll();pump()}}
 const RETRY_MS=60000, MAX_RETRIES=3;
 async function retryDrive(fn,wait=ms=>new Promise(r=>setTimeout(r,ms))){let last;for(let i=0;i<=MAX_RETRIES;i++){try{return await fn()}catch(e){last=e;if(i<MAX_RETRIES){$('cloudStatus').textContent='Локальная копия сохранена. Повтор '+(i+1)+'/'+MAX_RETRIES+' через 60 секунд.';await wait(RETRY_MS)}}}throw last}
-const APP_VERSION='4.0.6';
+const APP_VERSION='4.0.7';
 function compareVersions(a,b){const av=String(a).split('.').map(Number),bv=String(b).split('.').map(Number);for(let i=0;i<Math.max(av.length,bv.length);i++){let diff=(av[i]||0)-(bv[i]||0);if(diff)return Math.sign(diff)}return 0}
 async function latestRelease(){const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),10000);try{const r=await fetch('./release.json',{cache:'no-store',signal:controller.signal});if(!r.ok)throw Error('Сервер обновлений недоступен');const v=(await r.json()).version;if(typeof v!=='string'||!/^\d+\.\d+(?:\.\d+)?$/.test(v))throw Error('Не удалось проверить номер версии');return v}finally{clearTimeout(timer)}}
 let lastReleaseCheck=0;

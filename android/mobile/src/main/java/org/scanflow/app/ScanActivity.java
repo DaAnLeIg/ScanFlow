@@ -121,7 +121,13 @@ public final class ScanActivity extends ComponentActivity {
         if(code==12&&picker!=null){
             var cb=picker;picker=null;
             var uris=WebChromeClient.FileChooserParams.parseResult(result,data);
-            if(uris!=null)for(Uri u:uris)if(!"content".equals(u.getScheme())||(getPackageName()+".files").equals(u.getAuthority())){uris=null;break;}
+            // Android document providers can return a multi-selection only in ClipData.
+            ClipData clip=result==RESULT_OK&&data!=null?data.getClipData():null;
+            if(clip!=null&&clip.getItemCount()>0){
+                uris=new Uri[clip.getItemCount()];
+                for(int n=0;n<uris.length;n++)uris[n]=clip.getItemAt(n).getUri();
+            }
+            if(uris!=null)for(Uri u:uris)if(u==null||!"content".equals(u.getScheme())||(getPackageName()+".files").equals(u.getAuthority())){uris=null;break;}
             cb.onReceiveValue(uris);
         }
         if(code==13&&pending!=null){

@@ -1,7 +1,7 @@
 name: ScanFlow Android 4
 on:
   push:
-    branches: [android/play-4.0.6]
+    branches: [android/play-4.0.7]
   workflow_dispatch:
 permissions:
   contents: read
@@ -27,11 +27,11 @@ jobs:
       - run: gradle -p android :mobile:assembleDebug :mobile:bundleRelease --no-daemon --console=plain
       - run: |
           mkdir -p output
-          cp android/mobile/build/outputs/apk/debug/mobile-debug.apk output/ScanFlow-4.0.6-test.apk
-          cp android/mobile/build/outputs/bundle/release/mobile-release.aab output/ScanFlow-4.0.6-unsigned.aab
+          cp android/mobile/build/outputs/apk/debug/mobile-debug.apk output/ScanFlow-4.0.7-test.apk
+          cp android/mobile/build/outputs/bundle/release/mobile-release.aab output/ScanFlow-4.0.7-unsigned.aab
           unzip -tq output/*.aab
           unzip -tq output/*.apk
-          unzip -p output/*.aab base/assets/release.json | grep 4.0.6
+          unzip -p output/*.aab base/assets/release.json | grep 4.0.7
           unzip -tq output/*.aab base/assets/ocr/lang/osd.traineddata
           if unzip -Z1 output/*.aab | grep 'check-scan.js'; then exit 1; fi
           cd output && sha256sum *.aab *.apk > SHA256SUMS
@@ -55,5 +55,7 @@ jobs:
         if: always()
         with:
           name: ScanFlow-emulator
-          path: home.png
+          path: |
+            home.png
+            viewer.png
           retention-days: 7
